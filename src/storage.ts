@@ -164,6 +164,10 @@ export class Storage {
     };
   }
 
+  listenerCount(): number {
+    return this._listeners.size;
+  }
+
   addText(text: string): Promise<Message> {
     return this._add({ kind: "text", text });
   }

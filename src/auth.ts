@@ -2,8 +2,14 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Config } from "./config.js";
 
-export const AUTH_COOKIE = "share_auth";
+const AUTH_COOKIE = "share_auth";
 const AUTH_MAX_AGE = 31_536_000;
+
+export const LOGIN_PATH = "/api/login";
+export const LOGOUT_PATH = "/api/logout";
+
+export const isAuthExempt = (method: string, path: string): boolean =>
+  method === "POST" && (path === LOGIN_PATH || path === LOGOUT_PATH);
 
 export class LoginLimiter {
   private readonly _attempts = new Map<string, { failures: number; blockedUntil: number }>();

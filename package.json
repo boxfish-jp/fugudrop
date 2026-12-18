@@ -4,9 +4,12 @@
   "private": true,
   "type": "module",
   "description": "A one-room, account-free chat for moving text and files between devices.",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test dist/test/server.test.js",
+    "test": "npm run build && node --test dist/test/*.test.js",
     "start": "node dist/server.js"
   },
   "devDependencies": {

@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { AppEnv } from "../http/env.js";
+import { readJson } from "../http/request.js";
 import { sendJson } from "../http/response.js";
 import type { MessageQuery, Storage } from "../storage.js";
 
@@ -33,7 +34,10 @@ export const registerMessageRoutes = (app: Hono<AppEnv>, storage: Storage): void
     "/api/messages",
     bodyLimit({ maxSize: MAX_JSON_BYTES, onError: () => sendJson(413, { error: "too large" }) }),
     async (c) => {
-      const parsed = await c.req.json().catch(() => undefined);
+      const result = await readJson(c.req);
+      if (result.kind === "error") return sendJson(400, { error: "bad request" });
+      if (result.kind === "invalid") return sendJson(400, { error: "invalid json" });
+      const parsed = result.value;
       if (typeof parsed !== "object" || parsed === null) return sendJson(400, { error: "invalid json" });
       const text = (parsed as { text?: unknown }).text;
       if (typeof text !== "string" || text.trim().length === 0) return sendJson(400, { error: "text required" });

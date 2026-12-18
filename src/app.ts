@@ -1,7 +1,7 @@
-import type { HttpBindings } from "@hono/node-server";
 import { Hono } from "hono";
-import { isAuthenticated, LoginLimiter } from "./auth.js";
+import { isAuthExempt, isAuthenticated, LoginLimiter } from "./auth.js";
 import type { Config } from "./config.js";
+import type { AppEnv } from "./http/env.js";
 import { sendJson, sendText } from "./http/response.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerEventRoutes } from "./routes/events.js";
@@ -13,20 +13,18 @@ import type { Storage } from "./storage.js";
 export type AppDependencies = {
   config: Config;
   storage: Storage;
-  limiter: LoginLimiter;
 };
-
-const AUTH_EXEMPT_PATHS = new Set(["/api/login", "/api/logout"]);
 
 const isProtectedPath = (path: string): boolean => path.startsWith("/api/") || path.startsWith("/files/");
 
-export const createApp = ({ config, storage, limiter }: AppDependencies): Hono<{ Bindings: HttpBindings }> => {
-  const app = new Hono<{ Bindings: HttpBindings }>();
+export const createApp = ({ config, storage }: AppDependencies): Hono<AppEnv> => {
+  const app = new Hono<AppEnv>();
+  const limiter = new LoginLimiter();
 
   app.use("*", async (c, next) => {
     if (
       isProtectedPath(c.req.path) &&
-      !AUTH_EXEMPT_PATHS.has(c.req.path) &&
+      !isAuthExempt(c.req.method, c.req.path) &&
       !isAuthenticated(c.env.incoming, config)
     ) {
       return sendJson(401, { error: "unauthorized" });

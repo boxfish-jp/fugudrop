@@ -1,11 +1,14 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import type { Hono } from "hono";
 import type { AppEnv } from "../http/env.js";
 import { sendText } from "../http/response.js";
-import { CLIENT_JS, PROTOCOL_JS, PUBLIC_DIR } from "../paths.js";
+
+const PUBLIC_DIR = resolve(import.meta.dirname, "..", "..", "public");
+const CLIENT_JS = resolve(import.meta.dirname, "..", "client.js");
+const PROTOCOL_JS = resolve(import.meta.dirname, "..", "protocol.js");
 
 const INDEX_CSP =
   "default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";

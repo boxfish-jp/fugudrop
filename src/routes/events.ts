@@ -5,8 +5,18 @@ import type { Storage } from "../storage.js";
 
 const KEEP_ALIVE_MS = 15_000;
 
+const SSE_HEADERS = {
+  "Content-Type": "text/event-stream; charset=utf-8",
+  "Cache-Control": "no-cache, no-transform",
+  "Connection": "keep-alive",
+  "X-Accel-Buffering": "no",
+  "X-Content-Type-Options": "nosniff",
+};
+
 export const registerEventRoutes = (app: Hono<AppEnv>, storage: Storage): void => {
   app.get("/api/events", (c) => {
+    if (c.req.method === "HEAD") return new Response(null, { status: 200, headers: SSE_HEADERS });
+
     const response = streamSSE(c, async (stream) => {
       const aborted = new Promise<void>((resolveAbort) => {
         stream.onAbort(() => resolveAbort());
@@ -30,10 +40,8 @@ export const registerEventRoutes = (app: Hono<AppEnv>, storage: Storage): void =
         unsubscribe();
       }
     });
-    response.headers.set("Content-Type", "text/event-stream; charset=utf-8");
-    response.headers.set("Cache-Control", "no-cache, no-transform");
-    response.headers.set("X-Accel-Buffering", "no");
-    response.headers.set("X-Content-Type-Options", "nosniff");
+
+    for (const [name, value] of Object.entries(SSE_HEADERS)) response.headers.set(name, value);
     return response;
   });
 };

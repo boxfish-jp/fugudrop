@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
+import type { Config } from "../config.js";
 import type { FileMeta, Message } from "../protocol.js";
-import { startChatServer, type Config } from "../server.js";
+import { startChatServer } from "../server.js";
 import { Storage } from "../storage.js";
 
 type TestApp = {
@@ -142,7 +143,7 @@ test("afterを指定すると指定IDより新しいメッセージだけを返�
   assert.equal((await fetch(`${app.baseUrl}/api/messages?after=1&before=2`)).status, 400);
 });
 
-// H2 の fd リークは再現が不安定なため自動テストしない（pipeline 化で対応済み）。
+// H2 の fd リークは再現が不安定なため自動テストしない（Readable.toWeb の cancel で read stream を破棄する）。
 test("ファイルをアップロードすると内容を取得できRangeで206を返す", async (t) => {
   const app = await startApp(t);
   const payload = Buffer.from("0123456789abcdef");
@@ -590,4 +591,53 @@ test("パスワードありではファイル配信も401になる", async (t) =
   const app = await startApp(t, { sharePassword: "secret" });
   const response = await fetch(`${app.baseUrl}/files/00000000-0000-0000-0000-000000000000`);
   assert.equal(response.status, 401);
+});
+
+test("HEAD /api/eventsは購読を残さない", async (t) => {
+  const app = await startApp(t);
+  const response = await fetch(`${app.baseUrl}/api/events`, { method: "HEAD" });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "text/event-stream; charset=utf-8");
+  assert.equal(response.headers.get("cache-control"), "no-cache, no-transform");
+  assert.equal(app.storage.listenerCount(), 0);
+  await postText(app.baseUrl, "after-head");
+  assert.equal(app.storage.listenerCount(), 0);
+});
+
+test("GET /api/loginは認証を要求する", async (t) => {
+  const app = await startApp(t, { sharePassword: "secret" });
+  const response = await fetch(`${app.baseUrl}/api/login`);
+  assert.equal(response.status, 401);
+});
+
+test("制限中は大きい本文でも429を返す", async (t) => {
+  const app = await startApp(t, { sharePassword: "secret" });
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    assert.equal((await login(app.baseUrl, "wrong")).status, 401);
+  }
+  const response = await fetch(`${app.baseUrl}/api/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password: "x".repeat(5000) }),
+  });
+  assert.equal(response.status, 429);
+});
+
+test("パスワード未設定なら大きい本文でも200を返す", async (t) => {
+  const app = await startApp(t);
+  const response = await fetch(`${app.baseUrl}/api/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password: "x".repeat(5000) }),
+  });
+  assert.equal(response.status, 200);
+});
+
+test("HEAD /api/messagesはGETと同じヘッダーで空の本文を返す", async (t) => {
+  const app = await startApp(t);
+  await postText(app.baseUrl, "head-check");
+  const response = await fetch(`${app.baseUrl}/api/messages`, { method: "HEAD" });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /^application\/json/);
+  assert.equal(await response.text(), "");
 });

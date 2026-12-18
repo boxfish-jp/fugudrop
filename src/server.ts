@@ -4,11 +4,8 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
-import { LoginLimiter } from "./auth.js";
 import { readConfig, type Config } from "./config.js";
 import { Storage } from "./storage.js";
-
-export { readConfig, type Config };
 
 export type RunningServer = {
   server: Server;
@@ -24,7 +21,7 @@ export const startChatServer = async (config: Config): Promise<RunningServer> =>
   await storage.init();
   if (config.retentionDays > 0) await storage.prune(config.retentionDays).catch(logRetentionFailure);
 
-  const app = createApp({ config, storage, limiter: new LoginLimiter() });
+  const app = createApp({ config, storage });
   const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }) as Server;
   if (!server.listening) await once(server, "listening");
 
