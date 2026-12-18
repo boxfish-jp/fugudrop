@@ -3,8 +3,9 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
+import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { Storage, UploadTooLargeError, type Message } from "./storage.js";
+import { Storage, UploadTooLargeError } from "./storage.js";
 
 export type Config = {
   port: number;
@@ -27,6 +28,7 @@ const MAX_TEXT_BYTES = 100 * 1024;
 const MAX_JSON_BYTES = MAX_TEXT_BYTES + 8 * 1024;
 const PUBLIC_DIR = resolve(import.meta.dirname, "..", "public");
 const CLIENT_JS = resolve(import.meta.dirname, "client.js");
+const PROTOCOL_JS = resolve(import.meta.dirname, "protocol.js");
 
 const INLINE_MIMES = new Set([
   "image/jpeg",
@@ -84,6 +86,38 @@ const constantTimeEqual = (left: string, right: string): boolean => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
+class LoginLimiter {
+  private readonly _attempts = new Map<string, { failures: number; blockedUntil: number }>();
+
+  retryAfter(ip: string): number {
+    const state = this._attempts.get(ip);
+    if (!state) return 0;
+    const remaining = state.blockedUntil - Date.now();
+    if (remaining > 0) return Math.ceil(remaining / 1000);
+    if (state.blockedUntil > 0) this._attempts.delete(ip);
+    return 0;
+  }
+
+  recordFailure(ip: string): void {
+    const state = this._attempts.get(ip) ?? { failures: 0, blockedUntil: 0 };
+    state.failures += 1;
+    if (state.failures >= 5) {
+      state.failures = 0;
+      state.blockedUntil = Date.now() + 30_000;
+    }
+    this._attempts.set(ip, state);
+    if (this._attempts.size > 1000) {
+      for (const [key, value] of this._attempts) {
+        if (value.blockedUntil <= Date.now()) this._attempts.delete(key);
+      }
+    }
+  }
+
+  reset(ip: string): void {
+    this._attempts.delete(ip);
+  }
+}
+
 const parseCookies = (header: string | undefined): Map<string, string> => {
   const cookies = new Map<string, string>();
   for (const part of (header ?? "").split(";")) {
@@ -99,6 +133,16 @@ const isAuthenticated = (req: IncomingMessage, config: Config): boolean => {
   const token = parseCookies(req.headers.cookie).get(AUTH_COOKIE);
   return token !== undefined && constantTimeEqual(token, sessionToken(config.sharePassword));
 };
+
+const isSecureRequest = (req: IncomingMessage): boolean => {
+  const forwarded = req.headers["x-forwarded-proto"];
+  const proto = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  if ((proto ?? "").split(",")[0]?.trim().toLowerCase() === "https") return true;
+  return Boolean((req.socket as { encrypted?: boolean }).encrypted);
+};
+
+const cookieAttributes = (req: IncomingMessage, maxAge: number): string =>
+  `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${isSecureRequest(req) ? "; Secure" : ""}`;
 
 const sendJson = (res: ServerResponse, status: number, body: unknown): void => {
   const payload = JSON.stringify(body);
@@ -158,6 +202,7 @@ const parseJson = (body: Buffer): { ok: true; value: unknown } | { ok: false } =
 
 const parseRange = (header: string | undefined, size: number): ByteRange | "invalid" | null => {
   if (header === undefined) return null;
+  if (header.includes(",")) return null;
   const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
   if (!match) return "invalid";
   const rawStart = match[1] ?? "";
@@ -189,6 +234,7 @@ const sendStatic = async (
   filePath: string,
   contentType: string,
   extraHeaders: Record<string, string> = {},
+  headOnly = false,
 ): Promise<void> => {
   const info = await stat(filePath).catch(() => null);
   if (!info?.isFile()) {
@@ -202,9 +248,12 @@ const sendStatic = async (
     "X-Content-Type-Options": "nosniff",
     ...extraHeaders,
   });
+  if (headOnly) {
+    res.end();
+    return;
+  }
   const stream = createReadStream(filePath);
-  stream.on("error", () => res.destroy());
-  stream.pipe(res);
+  pipeline(stream, res, () => undefined);
 };
 
 const serveStoredFile = async (req: IncomingMessage, res: ServerResponse, storage: Storage, stored: string): Promise<void> => {
@@ -238,9 +287,12 @@ const serveStoredFile = async (req: IncomingMessage, res: ServerResponse, storag
   };
   if (range === null) {
     res.writeHead(200, { ...headers, "Content-Length": info.size });
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
     const stream = createReadStream(filePath);
-    stream.on("error", () => res.destroy());
-    stream.pipe(res);
+    pipeline(stream, res, () => undefined);
     return;
   }
   res.writeHead(206, {
@@ -248,14 +300,25 @@ const serveStoredFile = async (req: IncomingMessage, res: ServerResponse, storag
     "Content-Range": `bytes ${range.start}-${range.end}/${info.size}`,
     "Content-Length": range.end - range.start + 1,
   });
+  if (req.method === "HEAD") {
+    res.end();
+    return;
+  }
   const stream = createReadStream(filePath, { start: range.start, end: range.end });
-  stream.on("error", () => res.destroy());
-  stream.pipe(res);
+  pipeline(stream, res, () => undefined);
 };
 
-const handleLogin = async (req: IncomingMessage, res: ServerResponse, config: Config): Promise<void> => {
+const handleLogin = async (req: IncomingMessage, res: ServerResponse, config: Config, limiter: LoginLimiter): Promise<void> => {
   if (!config.sharePassword) {
     sendJson(res, 200, { ok: true });
+    return;
+  }
+  const ip = req.socket.remoteAddress ?? "unknown";
+  const retryAfter = limiter.retryAfter(ip);
+  if (retryAfter > 0) {
+    req.resume();
+    res.setHeader("Retry-After", String(retryAfter));
+    sendError(res, 429, "too many attempts");
     return;
   }
   const result = await readBody(req, 4096);
@@ -275,15 +338,17 @@ const handleLogin = async (req: IncomingMessage, res: ServerResponse, config: Co
   }
   const password = (parsed.value as { password?: unknown }).password;
   if (typeof password !== "string" || !passwordMatches(password, config.sharePassword)) {
+    limiter.recordFailure(ip);
     sendError(res, 401, "invalid password");
     return;
   }
-  res.setHeader("Set-Cookie", `${AUTH_COOKIE}=${sessionToken(config.sharePassword)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${AUTH_MAX_AGE}`);
+  limiter.reset(ip);
+  res.setHeader("Set-Cookie", `${AUTH_COOKIE}=${sessionToken(config.sharePassword)}; ${cookieAttributes(req, AUTH_MAX_AGE)}`);
   sendJson(res, 200, { ok: true });
 };
 
-const handleLogout = (res: ServerResponse): void => {
-  res.setHeader("Set-Cookie", `${AUTH_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+const handleLogout = (req: IncomingMessage, res: ServerResponse): void => {
+  res.setHeader("Set-Cookie", `${AUTH_COOKIE}=; ${cookieAttributes(req, 0)}`);
   sendJson(res, 200, { ok: true });
 };
 
@@ -335,11 +400,11 @@ const handleFilePut = async (req: IncomingMessage, res: ServerResponse, storage:
       sendError(res, 413, "file too large");
       return;
     }
-    throw error;
+    if (!req.destroyed) sendError(res, 500, "upload failed");
   }
 };
 
-const handleEvents = (req: IncomingMessage, res: ServerResponse, storage: Storage, clients: Set<ServerResponse>): void => {
+const handleEvents = (req: IncomingMessage, res: ServerResponse, storage: Storage): void => {
   res.writeHead(200, {
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-transform",
@@ -348,9 +413,13 @@ const handleEvents = (req: IncomingMessage, res: ServerResponse, storage: Storag
     "X-Content-Type-Options": "nosniff",
   });
   res.write("retry: 3000\n\n");
-  clients.add(res);
-  const unsubscribe = storage.subscribe((message: Message) => {
-    if (!res.writableEnded) res.write(`id: ${message.id}\ndata: ${JSON.stringify(message)}\n\n`);
+  const unsubscribe = storage.subscribe((event) => {
+    if (res.writableEnded) return;
+    if (event.type === "message") {
+      res.write(`id: ${event.message.id}\ndata: ${JSON.stringify(event.message)}\n\n`);
+    } else {
+      res.write("event: refresh\ndata: {}\n\n");
+    }
   });
   const keepAlive = setInterval(() => {
     if (!res.writableEnded) res.write(": keep-alive\n\n");
@@ -359,7 +428,6 @@ const handleEvents = (req: IncomingMessage, res: ServerResponse, storage: Storag
   const cleanup = (): void => {
     clearInterval(keepAlive);
     unsubscribe();
-    clients.delete(res);
   };
   req.on("close", cleanup);
   res.on("close", cleanup);
@@ -371,42 +439,48 @@ const handleRequest = async (
   res: ServerResponse,
   config: Config,
   storage: Storage,
-  clients: Set<ServerResponse>,
+  limiter: LoginLimiter,
 ): Promise<void> => {
   const method = req.method ?? "GET";
+  const isGet = method === "GET" || method === "HEAD";
+  const headOnly = method === "HEAD";
   const url = new URL(req.url ?? "/", "http://localhost");
   const pathname = url.pathname;
 
-  if (method === "GET" && pathname === "/") {
+  if (isGet && pathname === "/") {
     await sendStatic(res, join(PUBLIC_DIR, "index.html"), "text/html; charset=utf-8", {
       "Content-Security-Policy":
         "default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
       "Referrer-Policy": "no-referrer",
-    });
+    }, headOnly);
     return;
   }
-  if (method === "GET" && pathname === "/style.css") {
-    await sendStatic(res, join(PUBLIC_DIR, "style.css"), "text/css; charset=utf-8");
+  if (isGet && pathname === "/style.css") {
+    await sendStatic(res, join(PUBLIC_DIR, "style.css"), "text/css; charset=utf-8", {}, headOnly);
     return;
   }
-  if (method === "GET" && pathname === "/icon.svg") {
-    await sendStatic(res, join(PUBLIC_DIR, "icon.svg"), "image/svg+xml");
+  if (isGet && pathname === "/icon.svg") {
+    await sendStatic(res, join(PUBLIC_DIR, "icon.svg"), "image/svg+xml", {}, headOnly);
     return;
   }
-  if (method === "GET" && pathname === "/manifest.webmanifest") {
-    await sendStatic(res, join(PUBLIC_DIR, "manifest.webmanifest"), "application/manifest+json; charset=utf-8");
+  if (isGet && pathname === "/manifest.webmanifest") {
+    await sendStatic(res, join(PUBLIC_DIR, "manifest.webmanifest"), "application/manifest+json; charset=utf-8", {}, headOnly);
     return;
   }
-  if (method === "GET" && pathname === "/client.js") {
-    await sendStatic(res, CLIENT_JS, "text/javascript; charset=utf-8");
+  if (isGet && pathname === "/client.js") {
+    await sendStatic(res, CLIENT_JS, "text/javascript; charset=utf-8", {}, headOnly);
+    return;
+  }
+  if (isGet && pathname === "/protocol.js") {
+    await sendStatic(res, PROTOCOL_JS, "text/javascript; charset=utf-8", {}, headOnly);
     return;
   }
   if (method === "POST" && pathname === "/api/login") {
-    await handleLogin(req, res, config);
+    await handleLogin(req, res, config, limiter);
     return;
   }
   if (method === "POST" && pathname === "/api/logout") {
-    handleLogout(res);
+    handleLogout(req, res);
     return;
   }
   if ((pathname.startsWith("/api/") || pathname.startsWith("/files/")) && !isAuthenticated(req, config)) {
@@ -416,6 +490,11 @@ const handleRequest = async (
   }
   if (method === "GET" && pathname === "/api/messages") {
     const afterRaw = url.searchParams.get("after");
+    const beforeRaw = url.searchParams.get("before");
+    if (afterRaw !== null && beforeRaw !== null) {
+      sendError(res, 400, "after and before are exclusive");
+      return;
+    }
     let after: number | undefined;
     if (afterRaw !== null) {
       if (!/^\d+$/.test(afterRaw)) {
@@ -424,7 +503,16 @@ const handleRequest = async (
       }
       after = Number(afterRaw);
     }
-    sendJson(res, 200, { messages: storage.getMessages(after), lastId: storage.getLastId() });
+    let before: number | undefined;
+    if (beforeRaw !== null) {
+      if (!/^\d+$/.test(beforeRaw)) {
+        sendError(res, 400, "invalid before");
+        return;
+      }
+      before = Number(beforeRaw);
+    }
+    const page = storage.getMessages({ after, before });
+    sendJson(res, 200, { messages: page.messages, lastId: storage.getLastId(), hasMore: page.hasMore });
     return;
   }
   if (method === "POST" && pathname === "/api/messages") {
@@ -436,11 +524,11 @@ const handleRequest = async (
     return;
   }
   if (method === "GET" && pathname === "/api/events") {
-    handleEvents(req, res, storage, clients);
+    handleEvents(req, res, storage);
     return;
   }
   const fileMatch = /^\/files\/([^/]+)$/.exec(pathname);
-  if (method === "GET" && fileMatch) {
+  if (isGet && fileMatch) {
     let stored = "";
     try {
       stored = decodeURIComponent(fileMatch[1] ?? "");
@@ -454,13 +542,16 @@ const handleRequest = async (
 };
 
 export const startChatServer = async (config: Config): Promise<RunningServer> => {
+  const logRetentionFailure = (error: unknown): void => {
+    process.stderr.write(`share-chat: retention failed: ${String(error)}\n`);
+  };
   const storage = new Storage(config.dataDir);
   await storage.init();
-  if (config.retentionDays > 0) await storage.prune(config.retentionDays);
+  if (config.retentionDays > 0) await storage.prune(config.retentionDays).catch(logRetentionFailure);
 
-  const clients = new Set<ServerResponse>();
+  const limiter = new LoginLimiter();
   const server = createServer((req, res) => {
-    handleRequest(req, res, config, storage, clients).catch(() => {
+    handleRequest(req, res, config, storage, limiter).catch(() => {
       if (!res.headersSent) sendError(res, 500, "internal error");
       else res.destroy();
     });
@@ -468,7 +559,7 @@ export const startChatServer = async (config: Config): Promise<RunningServer> =>
   const retentionTimer =
     config.retentionDays > 0
       ? setInterval(() => {
-          storage.prune(config.retentionDays).catch(() => undefined);
+          storage.prune(config.retentionDays).catch(logRetentionFailure);
         }, 3_600_000)
       : null;
   retentionTimer?.unref();
@@ -484,11 +575,10 @@ export const startChatServer = async (config: Config): Promise<RunningServer> =>
 
   const close = async (): Promise<void> => {
     if (retentionTimer) clearInterval(retentionTimer);
-    for (const client of [...clients]) client.end();
-    clients.clear();
     const closed = new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     server.closeAllConnections();
     await closed;
+    await storage.close();
   };
 
   return { server, storage, close };

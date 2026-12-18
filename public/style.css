@@ -60,6 +60,26 @@ body {
   background: var(--ok);
 }
 
+.load-older {
+  margin: 10px auto 0;
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.load-older[hidden] {
+  display: none;
+}
+
+.load-older:disabled {
+  opacity: 0.5;
+}
+
 .messages {
   flex: 1;
   overflow-y: auto;
@@ -137,6 +157,18 @@ body {
   height: 100%;
   background: var(--accent);
   transition: width 0.15s;
+}
+
+.error {
+  padding: 8px 14px;
+  border-top: 1px solid rgba(255, 93, 93, 0.35);
+  background: rgba(255, 93, 93, 0.12);
+  color: #ffb4b4;
+  font-size: 13px;
+}
+
+.error[hidden] {
+  display: none;
 }
 
 .composer {

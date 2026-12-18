@@ -1,17 +1,4 @@
-type FileMeta = {
-  name: string;
-  stored: string;
-  size: number;
-  mime: string;
-};
-
-type Message = {
-  id: number;
-  ts: number;
-  kind: "text" | "file";
-  text?: string;
-  file?: FileMeta;
-};
+import { parseMessage, parseMessageJson, type FileMeta, type Message } from "./protocol.js";
 
 const SAFE_IMAGE = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]);
 const SAFE_VIDEO = new Set(["video/mp4", "video/webm", "video/ogg"]);
@@ -35,20 +22,27 @@ const loginForm = byId<HTMLFormElement>("login-form");
 const passwordInput = byId<HTMLInputElement>("password");
 const progress = byId<HTMLDivElement>("progress");
 const progressBar = byId<HTMLDivElement>("progress-bar");
+const olderButton = byId<HTMLButtonElement>("load-older");
+const errorElement = byId<HTMLDivElement>("error");
 
 let lastId = 0;
+let oldestId: number | null = null;
+let hasMore = false;
+let loading = false;
 let autoScroll = true;
 let source: EventSource | null = null;
-let uploading = false;
-let sending = false;
+let errorTimer: number | null = null;
+const pending: Message[] = [];
 const rendered = new Set<number>();
 
-const parseMessage = (raw: string): Message | null => {
-  try {
-    return JSON.parse(raw) as Message;
-  } catch {
-    return null;
-  }
+const showError = (message: string): void => {
+  errorElement.textContent = message;
+  errorElement.hidden = false;
+  if (errorTimer !== null) window.clearTimeout(errorTimer);
+  errorTimer = window.setTimeout(() => {
+    errorElement.hidden = true;
+    errorTimer = null;
+  }, 6000);
 };
 
 const formatTime = (ts: number): string =>
@@ -81,6 +75,10 @@ const setProgress = (value: number | null): void => {
   }
   progress.hidden = false;
   progressBar.style.width = `${Math.round(value * 100)}%`;
+};
+
+const updateOlderButton = (): void => {
+  olderButton.hidden = !hasMore;
 };
 
 const fileUrl = (file: FileMeta): string => `/files/${encodeURIComponent(file.stored)}`;
@@ -135,9 +133,9 @@ const renderMessage = (message: Message): HTMLElement => {
   if (message.kind === "text") {
     const text = document.createElement("div");
     text.className = "text";
-    text.textContent = message.text ?? "";
+    text.textContent = message.text;
     content.append(text);
-  } else if (message.file) {
+  } else {
     content.append(renderFile(message.file));
   }
   const time = document.createElement("time");
@@ -148,12 +146,33 @@ const renderMessage = (message: Message): HTMLElement => {
   return row;
 };
 
-const appendMessage = (message: Message): void => {
+const insertMessage = (message: Message, scroll = true): void => {
   if (rendered.has(message.id)) return;
   rendered.add(message.id);
+  const shouldScroll = scroll && autoScroll && message.id >= lastId;
+  oldestId = oldestId === null ? message.id : Math.min(oldestId, message.id);
   lastId = Math.max(lastId, message.id);
-  messagesElement.append(renderMessage(message));
-  if (autoScroll) scrollToBottom();
+  const element = renderMessage(message);
+  element.dataset.id = String(message.id);
+  const next = Array.from(messagesElement.children).find(
+    (child) => Number((child as HTMLElement).dataset.id) > message.id,
+  );
+  messagesElement.insertBefore(element, next ?? null);
+  if (shouldScroll) scrollToBottom();
+};
+
+const mergeMessages = (messages: Message[], scroll: boolean): void => {
+  const merged = [...messages, ...pending].sort((left, right) => left.id - right.id);
+  pending.length = 0;
+  for (const message of merged) insertMessage(message, scroll);
+};
+
+const receiveMessage = (message: Message): void => {
+  if (loading) {
+    pending.push(message);
+    return;
+  }
+  insertMessage(message);
 };
 
 const showLogin = (): void => {
@@ -165,24 +184,56 @@ const showLogin = (): void => {
 };
 
 const loadMessages = async (after?: number): Promise<boolean> => {
+  if (loading) return false;
+  loading = true;
   try {
     const response = await fetch(after === undefined ? "/api/messages" : `/api/messages?after=${after}`);
     if (response.status === 401) {
       showLogin();
       return false;
     }
-    if (!response.ok) return false;
-    const data = (await response.json()) as { messages: Message[]; lastId: number };
-    for (const message of data.messages) appendMessage(message);
-    lastId = Math.max(lastId, data.lastId);
+    if (!response.ok) {
+      showError(`履歴を読み込めませんでした (${response.status})`);
+      return false;
+    }
+    const data = (await response.json()) as { messages?: unknown; lastId?: unknown; hasMore?: unknown };
+    const messages = Array.isArray(data.messages)
+      ? data.messages.map(parseMessage).filter((message): message is Message => message !== null)
+      : [];
+    mergeMessages(messages, true);
+    if (typeof data.lastId === "number" && Number.isSafeInteger(data.lastId)) {
+      lastId = Math.max(lastId, data.lastId);
+    }
+    if (after === undefined && typeof data.hasMore === "boolean") {
+      hasMore = data.hasMore;
+      updateOlderButton();
+    }
     return true;
   } catch {
     setStatus(false);
+    showError("サーバーに接続できません");
     return false;
+  } finally {
+    loading = false;
+    if (pending.length > 0) mergeMessages([], true);
   }
 };
 
-const connect = async (): Promise<void> => {
+const reloadMessages = async (): Promise<void> => {
+  if (loading) return;
+  messagesElement.replaceChildren();
+  rendered.clear();
+  pending.length = 0;
+  lastId = 0;
+  oldestId = null;
+  hasMore = false;
+  updateOlderButton();
+  autoScroll = true;
+  await loadMessages();
+  scrollToBottom();
+};
+
+const startSync = async (): Promise<void> => {
   const loaded = await loadMessages();
   if (!loaded) return;
   source?.close();
@@ -193,18 +244,52 @@ const connect = async (): Promise<void> => {
   };
   source.onerror = () => setStatus(false);
   source.onmessage = (event) => {
-    const message = parseMessage(event.data);
-    if (message) appendMessage(message);
+    const message = parseMessageJson(event.data);
+    if (message) receiveMessage(message);
   };
+  source.addEventListener("refresh", () => {
+    void reloadMessages();
+  });
+};
+
+const loadOlder = async (): Promise<void> => {
+  if (!hasMore || oldestId === null || loading) return;
+  loading = true;
+  olderButton.disabled = true;
+  try {
+    const response = await fetch(`/api/messages?before=${oldestId}`);
+    if (response.status === 401) {
+      showLogin();
+      return;
+    }
+    if (!response.ok) {
+      showError(`履歴を読み込めませんでした (${response.status})`);
+      return;
+    }
+    const data = (await response.json()) as { messages?: unknown; hasMore?: unknown };
+    const messages = Array.isArray(data.messages)
+      ? data.messages.map(parseMessage).filter((message): message is Message => message !== null)
+      : [];
+    const previousHeight = messagesElement.scrollHeight;
+    mergeMessages(messages, false);
+    messagesElement.scrollTop += messagesElement.scrollHeight - previousHeight;
+    hasMore = data.hasMore === true;
+    updateOlderButton();
+  } catch {
+    showError("履歴を読み込めませんでした");
+  } finally {
+    loading = false;
+    olderButton.disabled = false;
+    if (pending.length > 0) mergeMessages([], true);
+  }
 };
 
 const setSending = (value: boolean): void => {
-  sending = value;
   sendButton.disabled = value;
 };
 
 const sendText = async (): Promise<void> => {
-  if (sending) return;
+  if (sendButton.disabled) return;
   const text = textInput.value;
   if (text.trim().length === 0) return;
   setSending(true);
@@ -218,14 +303,19 @@ const sendText = async (): Promise<void> => {
       showLogin();
       return;
     }
-    if (!response.ok) return;
-    appendMessage((await response.json()) as Message);
+    if (!response.ok) {
+      showError(`送信に失敗しました (${response.status})`);
+      return;
+    }
+    const message = parseMessage(await response.json());
+    if (message) receiveMessage(message);
     if (textInput.value === text) {
       textInput.value = "";
       textInput.style.height = "auto";
     }
   } catch {
     setStatus(false);
+    showError("送信に失敗しました");
   } finally {
     setSending(false);
   }
@@ -235,6 +325,7 @@ const uploadFile = (file: File): Promise<void> =>
   new Promise((resolveUpload) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", `/api/files?name=${encodeURIComponent(file.name)}`);
+    xhr.timeout = 30 * 60 * 1000;
     xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) setProgress(event.loaded / event.total);
@@ -243,23 +334,35 @@ const uploadFile = (file: File): Promise<void> =>
       if (xhr.status === 401) {
         showLogin();
       } else if (xhr.status >= 200 && xhr.status < 300) {
-        const message = parseMessage(xhr.responseText);
-        if (message) appendMessage(message);
+        const message = parseMessageJson(xhr.responseText);
+        if (message) receiveMessage(message);
+        else showError("アップロードの応答を読み取れませんでした");
+      } else {
+        showError(`アップロードに失敗しました (${xhr.status})`);
       }
       resolveUpload();
     };
-    xhr.onerror = () => resolveUpload();
+    xhr.onerror = () => {
+      showError("アップロードに失敗しました");
+      resolveUpload();
+    };
+    xhr.onabort = () => {
+      showError("アップロードを中止しました");
+      resolveUpload();
+    };
+    xhr.ontimeout = () => {
+      showError("アップロードがタイムアウトしました");
+      resolveUpload();
+    };
     xhr.send(file);
   });
 
 const uploadFiles = async (files: FileList | File[]): Promise<void> => {
-  if (uploading) return;
-  uploading = true;
+  if (attachButton.disabled) return;
   attachButton.disabled = true;
   try {
     for (const file of Array.from(files)) await uploadFile(file);
   } finally {
-    uploading = false;
     attachButton.disabled = false;
     setProgress(null);
   }
@@ -287,6 +390,10 @@ attachButton.addEventListener("click", () => fileInput.click());
 fileInput.addEventListener("change", () => {
   if (fileInput.files && fileInput.files.length > 0) void uploadFiles(fileInput.files);
   fileInput.value = "";
+});
+
+olderButton.addEventListener("click", () => {
+  void loadOlder();
 });
 
 document.addEventListener("dragover", (event) => {
@@ -321,15 +428,17 @@ loginForm.addEventListener("submit", async (event) => {
     if (!response.ok) {
       passwordInput.value = "";
       passwordInput.placeholder = "パスワードが違います";
+      showError(response.status === 429 ? "試行回数が多すぎます。しばらく待ってください" : `ログインに失敗しました (${response.status})`);
       return;
     }
     loginOverlay.hidden = true;
     passwordInput.value = "";
-    await connect();
+    await startSync();
   } catch {
     passwordInput.placeholder = "接続できません";
+    showError("サーバーに接続できません");
   }
 });
 
 scrollToBottom();
-void connect();
+void startSync();
