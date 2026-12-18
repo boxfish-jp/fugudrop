@@ -578,3 +578,16 @@ test("100件超の履歴をbeforeで遡れる", async (t) => {
   );
   assert.equal(oldestData.hasMore, false);
 });
+
+test("未知のパスは404を返す", async (t) => {
+  const app = await startApp(t);
+  const response = await fetch(`${app.baseUrl}/unknown`);
+  assert.equal(response.status, 404);
+  assert.equal(await response.text(), "not found");
+});
+
+test("パスワードありではファイル配信も401になる", async (t) => {
+  const app = await startApp(t, { sharePassword: "secret" });
+  const response = await fetch(`${app.baseUrl}/files/00000000-0000-0000-0000-000000000000`);
+  assert.equal(response.status, 401);
+});
