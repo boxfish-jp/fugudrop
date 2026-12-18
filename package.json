@@ -1,0 +1,16 @@
+{
+  "name": "share-chat",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A one-room, account-free chat for moving text and files between devices.",
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test dist/test/server.test.js",
+    "start": "node dist/server.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  }
+}

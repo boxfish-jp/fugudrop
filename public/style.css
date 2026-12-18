@@ -1,0 +1,255 @@
+:root {
+  color-scheme: dark;
+  --bg: #0f1115;
+  --panel: #171a21;
+  --panel-strong: #1e222b;
+  --border: #272c37;
+  --text: #e6e9ef;
+  --muted: #8b93a3;
+  --accent: #4f8cff;
+  --danger: #ff5d5d;
+  --ok: #3ddc84;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  padding-top: calc(12px + env(safe-area-inset-top));
+  border-bottom: 1px solid var(--border);
+  background: rgba(15, 17, 21, 0.9);
+}
+
+.header h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.status {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--danger);
+  transition: background 0.2s;
+}
+
+.status.connected {
+  background: var(--ok);
+}
+
+.messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+  padding-bottom: 8px;
+  overscroll-behavior: contain;
+}
+
+.message {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 14px;
+  max-width: 100%;
+}
+
+.content {
+  width: fit-content;
+  max-width: min(100%, 720px);
+  padding: 10px 13px;
+  border: 1px solid var(--border);
+  border-radius: 14px 14px 14px 4px;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+
+.text {
+  white-space: pre-wrap;
+  line-height: 1.55;
+  font-size: 15px;
+}
+
+.time {
+  color: var(--muted);
+  font-size: 11px;
+  padding-left: 4px;
+}
+
+.file {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.file img,
+.file video {
+  display: block;
+  max-width: 100%;
+  max-height: 60vh;
+  border-radius: 10px;
+}
+
+.file audio {
+  width: min(100%, 420px);
+}
+
+.file-card {
+  color: var(--accent);
+  font-size: 13px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.file-card:hover {
+  text-decoration: underline;
+}
+
+.progress {
+  height: 3px;
+  background: var(--panel-strong);
+}
+
+.progress-bar {
+  width: 0;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.15s;
+}
+
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 12px;
+  padding-bottom: calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.icon-button,
+.send-button,
+.login-card button {
+  border: 0;
+  border-radius: 10px;
+  background: var(--panel-strong);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.icon-button {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  font-size: 18px;
+}
+
+.send-button {
+  flex: none;
+  height: 42px;
+  padding: 0 16px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 650;
+}
+
+.icon-button:disabled,
+.send-button:disabled,
+.login-card button:disabled {
+  opacity: 0.45;
+}
+
+.composer textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 160px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.4;
+  resize: none;
+}
+
+.composer textarea:focus,
+.login-card input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.login {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(9, 11, 15, 0.82);
+  backdrop-filter: blur(6px);
+}
+
+.login[hidden] {
+  display: none;
+}
+
+.login-card {
+  width: min(100%, 340px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--panel);
+}
+
+.login-card h2 {
+  margin: 0 0 4px;
+  font-size: 17px;
+}
+
+.login-card input {
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.login-card button {
+  padding: 11px 12px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 650;
+}
+
+@media (min-width: 720px) {
+  .messages {
+    padding: 20px max(20px, calc((100% - 900px) / 2));
+  }
+}

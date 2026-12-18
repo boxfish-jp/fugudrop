@@ -1,0 +1,335 @@
+type FileMeta = {
+  name: string;
+  stored: string;
+  size: number;
+  mime: string;
+};
+
+type Message = {
+  id: number;
+  ts: number;
+  kind: "text" | "file";
+  text?: string;
+  file?: FileMeta;
+};
+
+const SAFE_IMAGE = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]);
+const SAFE_VIDEO = new Set(["video/mp4", "video/webm", "video/ogg"]);
+const SAFE_AUDIO = new Set(["audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/mp4"]);
+
+const byId = <T extends HTMLElement>(id: string): T => {
+  const element = document.getElementById(id);
+  if (!element) throw new Error(`missing element: ${id}`);
+  return element as T;
+};
+
+const messagesElement = byId<HTMLDivElement>("messages");
+const composer = byId<HTMLFormElement>("composer");
+const textInput = byId<HTMLTextAreaElement>("text");
+const sendButton = byId<HTMLButtonElement>("send");
+const attachButton = byId<HTMLButtonElement>("attach");
+const fileInput = byId<HTMLInputElement>("file");
+const statusDot = byId<HTMLSpanElement>("status");
+const loginOverlay = byId<HTMLDivElement>("login");
+const loginForm = byId<HTMLFormElement>("login-form");
+const passwordInput = byId<HTMLInputElement>("password");
+const progress = byId<HTMLDivElement>("progress");
+const progressBar = byId<HTMLDivElement>("progress-bar");
+
+let lastId = 0;
+let autoScroll = true;
+let source: EventSource | null = null;
+let uploading = false;
+let sending = false;
+const rendered = new Set<number>();
+
+const parseMessage = (raw: string): Message | null => {
+  try {
+    return JSON.parse(raw) as Message;
+  } catch {
+    return null;
+  }
+};
+
+const formatTime = (ts: number): string =>
+  new Date(ts).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+
+const formatSize = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+};
+
+const isNearBottom = (): boolean =>
+  messagesElement.scrollHeight - messagesElement.scrollTop - messagesElement.clientHeight < 80;
+
+const scrollToBottom = (): void => {
+  messagesElement.scrollTop = messagesElement.scrollHeight;
+};
+
+const setStatus = (connected: boolean): void => {
+  statusDot.classList.toggle("connected", connected);
+  statusDot.title = connected ? "接続中" : "切断";
+};
+
+const setProgress = (value: number | null): void => {
+  if (value === null) {
+    progress.hidden = true;
+    progressBar.style.width = "0%";
+    return;
+  }
+  progress.hidden = false;
+  progressBar.style.width = `${Math.round(value * 100)}%`;
+};
+
+const fileUrl = (file: FileMeta): string => `/files/${encodeURIComponent(file.stored)}`;
+
+const renderMedia = (file: FileMeta): HTMLElement | null => {
+  const url = fileUrl(file);
+  if (SAFE_IMAGE.has(file.mime)) {
+    const image = document.createElement("img");
+    image.src = url;
+    image.alt = file.name;
+    image.loading = "lazy";
+    image.decoding = "async";
+    return image;
+  }
+  if (SAFE_VIDEO.has(file.mime)) {
+    const video = document.createElement("video");
+    video.src = url;
+    video.controls = true;
+    video.playsInline = true;
+    video.preload = "metadata";
+    return video;
+  }
+  if (SAFE_AUDIO.has(file.mime)) {
+    const audio = document.createElement("audio");
+    audio.src = url;
+    audio.controls = true;
+    audio.preload = "metadata";
+    return audio;
+  }
+  return null;
+};
+
+const renderFile = (file: FileMeta): HTMLElement => {
+  const wrapper = document.createElement("div");
+  wrapper.className = "file";
+  const media = renderMedia(file);
+  if (media) wrapper.append(media);
+  const card = document.createElement("a");
+  card.className = "file-card";
+  card.href = fileUrl(file);
+  card.download = file.name;
+  card.textContent = `${file.name} · ${formatSize(file.size)}`;
+  wrapper.append(card);
+  return wrapper;
+};
+
+const renderMessage = (message: Message): HTMLElement => {
+  const row = document.createElement("article");
+  row.className = "message";
+  const content = document.createElement("div");
+  content.className = "content";
+  if (message.kind === "text") {
+    const text = document.createElement("div");
+    text.className = "text";
+    text.textContent = message.text ?? "";
+    content.append(text);
+  } else if (message.file) {
+    content.append(renderFile(message.file));
+  }
+  const time = document.createElement("time");
+  time.className = "time";
+  time.dateTime = new Date(message.ts).toISOString();
+  time.textContent = formatTime(message.ts);
+  row.append(content, time);
+  return row;
+};
+
+const appendMessage = (message: Message): void => {
+  if (rendered.has(message.id)) return;
+  rendered.add(message.id);
+  lastId = Math.max(lastId, message.id);
+  messagesElement.append(renderMessage(message));
+  if (autoScroll) scrollToBottom();
+};
+
+const showLogin = (): void => {
+  source?.close();
+  source = null;
+  setStatus(false);
+  loginOverlay.hidden = false;
+  passwordInput.focus();
+};
+
+const loadMessages = async (after?: number): Promise<boolean> => {
+  try {
+    const response = await fetch(after === undefined ? "/api/messages" : `/api/messages?after=${after}`);
+    if (response.status === 401) {
+      showLogin();
+      return false;
+    }
+    if (!response.ok) return false;
+    const data = (await response.json()) as { messages: Message[]; lastId: number };
+    for (const message of data.messages) appendMessage(message);
+    lastId = Math.max(lastId, data.lastId);
+    return true;
+  } catch {
+    setStatus(false);
+    return false;
+  }
+};
+
+const connect = async (): Promise<void> => {
+  const loaded = await loadMessages();
+  if (!loaded) return;
+  source?.close();
+  source = new EventSource("/api/events");
+  source.onopen = () => {
+    setStatus(true);
+    void loadMessages(lastId);
+  };
+  source.onerror = () => setStatus(false);
+  source.onmessage = (event) => {
+    const message = parseMessage(event.data);
+    if (message) appendMessage(message);
+  };
+};
+
+const setSending = (value: boolean): void => {
+  sending = value;
+  sendButton.disabled = value;
+};
+
+const sendText = async (): Promise<void> => {
+  if (sending) return;
+  const text = textInput.value;
+  if (text.trim().length === 0) return;
+  setSending(true);
+  try {
+    const response = await fetch("/api/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    if (response.status === 401) {
+      showLogin();
+      return;
+    }
+    if (!response.ok) return;
+    appendMessage((await response.json()) as Message);
+    if (textInput.value === text) {
+      textInput.value = "";
+      textInput.style.height = "auto";
+    }
+  } catch {
+    setStatus(false);
+  } finally {
+    setSending(false);
+  }
+};
+
+const uploadFile = (file: File): Promise<void> =>
+  new Promise((resolveUpload) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", `/api/files?name=${encodeURIComponent(file.name)}`);
+    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) setProgress(event.loaded / event.total);
+    };
+    xhr.onload = () => {
+      if (xhr.status === 401) {
+        showLogin();
+      } else if (xhr.status >= 200 && xhr.status < 300) {
+        const message = parseMessage(xhr.responseText);
+        if (message) appendMessage(message);
+      }
+      resolveUpload();
+    };
+    xhr.onerror = () => resolveUpload();
+    xhr.send(file);
+  });
+
+const uploadFiles = async (files: FileList | File[]): Promise<void> => {
+  if (uploading) return;
+  uploading = true;
+  attachButton.disabled = true;
+  try {
+    for (const file of Array.from(files)) await uploadFile(file);
+  } finally {
+    uploading = false;
+    attachButton.disabled = false;
+    setProgress(null);
+  }
+};
+
+composer.addEventListener("submit", (event) => {
+  event.preventDefault();
+  void sendText();
+});
+
+textInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    void sendText();
+  }
+});
+
+textInput.addEventListener("input", () => {
+  textInput.style.height = "auto";
+  textInput.style.height = `${Math.min(textInput.scrollHeight, 160)}px`;
+});
+
+attachButton.addEventListener("click", () => fileInput.click());
+
+fileInput.addEventListener("change", () => {
+  if (fileInput.files && fileInput.files.length > 0) void uploadFiles(fileInput.files);
+  fileInput.value = "";
+});
+
+document.addEventListener("dragover", (event) => {
+  event.preventDefault();
+});
+
+document.addEventListener("drop", (event) => {
+  event.preventDefault();
+  if (event.dataTransfer && event.dataTransfer.files.length > 0) void uploadFiles(event.dataTransfer.files);
+});
+
+document.addEventListener("paste", (event) => {
+  const files = event.clipboardData?.files;
+  if (files && files.length > 0) {
+    event.preventDefault();
+    void uploadFiles(files);
+  }
+});
+
+messagesElement.addEventListener("scroll", () => {
+  autoScroll = isNearBottom();
+});
+
+loginForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const response = await fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: passwordInput.value }),
+    });
+    if (!response.ok) {
+      passwordInput.value = "";
+      passwordInput.placeholder = "パスワードが違います";
+      return;
+    }
+    loginOverlay.hidden = true;
+    passwordInput.value = "";
+    await connect();
+  } catch {
+    passwordInput.placeholder = "接続できません";
+  }
+});
+
+scrollToBottom();
+void connect();
