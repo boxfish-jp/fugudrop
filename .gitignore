@@ -1,0 +1,5 @@
+.nix-cache/
+.worktrees/
+data/
+dist/
+node_modules/
