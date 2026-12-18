@@ -8,9 +8,9 @@
 
 ## 動作環境
 
-- Node.js 22 以上。
+- Node.js 22.12 以上。
 - Linux で動作確認済み。
-- 実行時の依存なし。ビルドには `typescript` と `@types/node` を使う。
+- 実行時は `hono` と `@hono/node-server` を使う。ビルドには `typescript` と `@types/node` を使う。
 
 ## 起動
 
