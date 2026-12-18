@@ -26,14 +26,15 @@ const olderButton = byId<HTMLButtonElement>("load-older");
 const errorElement = byId<HTMLDivElement>("error");
 
 let lastId = 0;
-let oldestId: number | null = null;
 let hasMore = false;
 let loading = false;
+let reloading = false;
+let refreshPending = false;
 let autoScroll = true;
 let source: EventSource | null = null;
 let errorTimer: number | null = null;
 const pending: Message[] = [];
-const rendered = new Set<number>();
+const rendered = new Set<number>(); // 重複排除を O(1) にするため、描画済み id を DOM とは別に持つ。
 
 const showError = (message: string): void => {
   errorElement.textContent = message;
@@ -150,7 +151,6 @@ const insertMessage = (message: Message, scroll = true): void => {
   if (rendered.has(message.id)) return;
   rendered.add(message.id);
   const shouldScroll = scroll && autoScroll && message.id >= lastId;
-  oldestId = oldestId === null ? message.id : Math.min(oldestId, message.id);
   lastId = Math.max(lastId, message.id);
   const element = renderMessage(message);
   element.dataset.id = String(message.id);
@@ -159,6 +159,13 @@ const insertMessage = (message: Message, scroll = true): void => {
   );
   messagesElement.insertBefore(element, next ?? null);
   if (shouldScroll) scrollToBottom();
+};
+
+const oldestRenderedId = (): number | null => {
+  const first = messagesElement.firstElementChild;
+  if (!(first instanceof HTMLElement) || first.dataset.id === undefined) return null;
+  const id = Number(first.dataset.id);
+  return Number.isSafeInteger(id) ? id : null;
 };
 
 const mergeMessages = (messages: Message[], scroll: boolean): void => {
@@ -216,21 +223,37 @@ const loadMessages = async (after?: number): Promise<boolean> => {
   } finally {
     loading = false;
     if (pending.length > 0) mergeMessages([], true);
+    if (refreshPending && !reloading) {
+      refreshPending = false;
+      void reloadMessages();
+    }
   }
 };
 
 const reloadMessages = async (): Promise<void> => {
-  if (loading) return;
-  messagesElement.replaceChildren();
-  rendered.clear();
-  pending.length = 0;
-  lastId = 0;
-  oldestId = null;
-  hasMore = false;
-  updateOlderButton();
-  autoScroll = true;
-  await loadMessages();
-  scrollToBottom();
+  if (loading || reloading) {
+    refreshPending = true;
+    return;
+  }
+  reloading = true;
+  try {
+    do {
+      refreshPending = false;
+      const stickToBottom = autoScroll;
+      const previousTop = messagesElement.scrollTop;
+      messagesElement.replaceChildren();
+      rendered.clear();
+      pending.length = 0;
+      lastId = 0;
+      hasMore = false;
+      updateOlderButton();
+      await loadMessages();
+      if (stickToBottom) scrollToBottom();
+      else messagesElement.scrollTop = previousTop;
+    } while (refreshPending);
+  } finally {
+    reloading = false;
+  }
 };
 
 const startSync = async (): Promise<void> => {
@@ -253,11 +276,12 @@ const startSync = async (): Promise<void> => {
 };
 
 const loadOlder = async (): Promise<void> => {
-  if (!hasMore || oldestId === null || loading) return;
+  const oldest = oldestRenderedId();
+  if (!hasMore || oldest === null || loading) return;
   loading = true;
   olderButton.disabled = true;
   try {
-    const response = await fetch(`/api/messages?before=${oldestId}`);
+    const response = await fetch(`/api/messages?before=${oldest}`);
     if (response.status === 401) {
       showLogin();
       return;
@@ -281,6 +305,10 @@ const loadOlder = async (): Promise<void> => {
     loading = false;
     olderButton.disabled = false;
     if (pending.length > 0) mergeMessages([], true);
+    if (refreshPending && !reloading) {
+      refreshPending = false;
+      void reloadMessages();
+    }
   }
 };
 

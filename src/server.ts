@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { Storage, UploadTooLargeError } from "./storage.js";
+import { Storage, UploadTooLargeError, type MessageQuery } from "./storage.js";
 
 export type Config = {
   port: number;
@@ -14,6 +14,7 @@ export type Config = {
   sharePassword: string | null;
   maxUploadBytes: number;
   retentionDays: number;
+  trustProxy: boolean;
 };
 
 export type RunningServer = {
@@ -70,6 +71,7 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
     sharePassword: password.length > 0 ? password : null,
     maxUploadBytes: Math.floor(numberFrom(env.MAX_UPLOAD_MB, 1024) * 1024 * 1024),
     retentionDays: numberFrom(env.RETENTION_DAYS, 0),
+    trustProxy: env.TRUST_PROXY === "true" || env.TRUST_PROXY === "1",
   };
 };
 
@@ -108,7 +110,7 @@ class LoginLimiter {
     this._attempts.set(ip, state);
     if (this._attempts.size > 1000) {
       for (const [key, value] of this._attempts) {
-        if (value.blockedUntil <= Date.now()) this._attempts.delete(key);
+        if (value.blockedUntil > 0 && value.blockedUntil <= Date.now()) this._attempts.delete(key);
       }
     }
   }
@@ -134,15 +136,24 @@ const isAuthenticated = (req: IncomingMessage, config: Config): boolean => {
   return token !== undefined && constantTimeEqual(token, sessionToken(config.sharePassword));
 };
 
-const isSecureRequest = (req: IncomingMessage): boolean => {
-  const forwarded = req.headers["x-forwarded-proto"];
-  const proto = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-  if ((proto ?? "").split(",")[0]?.trim().toLowerCase() === "https") return true;
-  return Boolean((req.socket as { encrypted?: boolean }).encrypted);
+const clientAddress = (req: IncomingMessage, config: Config): string => {
+  if (!config.trustProxy) return req.socket.remoteAddress ?? "unknown";
+  const forwarded = req.headers["x-forwarded-for"];
+  const value = Array.isArray(forwarded) ? forwarded.join(",") : forwarded;
+  const rightmost = value?.split(",").at(-1)?.trim();
+  return rightmost && rightmost.length > 0 ? rightmost : req.socket.remoteAddress ?? "unknown";
 };
 
-const cookieAttributes = (req: IncomingMessage, maxAge: number): string =>
-  `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${isSecureRequest(req) ? "; Secure" : ""}`;
+const isSecureRequest = (req: IncomingMessage, config: Config): boolean => {
+  if ((req.socket as { encrypted?: boolean }).encrypted) return true;
+  if (!config.trustProxy) return false;
+  const forwarded = req.headers["x-forwarded-proto"];
+  const proto = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  return (proto ?? "").split(",")[0]?.trim().toLowerCase() === "https";
+};
+
+const cookieAttributes = (req: IncomingMessage, maxAge: number, config: Config): string =>
+  `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${isSecureRequest(req, config) ? "; Secure" : ""}`;
 
 const sendJson = (res: ServerResponse, status: number, body: unknown): void => {
   const payload = JSON.stringify(body);
@@ -313,7 +324,7 @@ const handleLogin = async (req: IncomingMessage, res: ServerResponse, config: Co
     sendJson(res, 200, { ok: true });
     return;
   }
-  const ip = req.socket.remoteAddress ?? "unknown";
+  const ip = clientAddress(req, config);
   const retryAfter = limiter.retryAfter(ip);
   if (retryAfter > 0) {
     req.resume();
@@ -343,12 +354,12 @@ const handleLogin = async (req: IncomingMessage, res: ServerResponse, config: Co
     return;
   }
   limiter.reset(ip);
-  res.setHeader("Set-Cookie", `${AUTH_COOKIE}=${sessionToken(config.sharePassword)}; ${cookieAttributes(req, AUTH_MAX_AGE)}`);
+  res.setHeader("Set-Cookie", `${AUTH_COOKIE}=${sessionToken(config.sharePassword)}; ${cookieAttributes(req, AUTH_MAX_AGE, config)}`);
   sendJson(res, 200, { ok: true });
 };
 
-const handleLogout = (req: IncomingMessage, res: ServerResponse): void => {
-  res.setHeader("Set-Cookie", `${AUTH_COOKIE}=; ${cookieAttributes(req, 0)}`);
+const handleLogout = (req: IncomingMessage, res: ServerResponse, config: Config): void => {
+  res.setHeader("Set-Cookie", `${AUTH_COOKIE}=; ${cookieAttributes(req, 0, config)}`);
   sendJson(res, 200, { ok: true });
 };
 
@@ -392,15 +403,21 @@ const handleFilePut = async (req: IncomingMessage, res: ServerResponse, storage:
   }
   try {
     const file = await storage.saveUpload(req, name, contentType, config.maxUploadBytes);
-    const message = await storage.addFile(file);
-    sendJson(res, 201, message);
+    try {
+      const message = await storage.addFile(file);
+      sendJson(res, 201, message);
+    } catch (error) {
+      await storage.discardFile(file.stored);
+      throw error;
+    }
   } catch (error) {
     if (error instanceof UploadTooLargeError) {
       req.resume();
       sendError(res, 413, "file too large");
       return;
     }
-    if (!req.destroyed) sendError(res, 500, "upload failed");
+    process.stderr.write(`share-chat: upload failed: ${String(error)}\n`);
+    if (!res.writableEnded && !res.destroyed) sendError(res, 500, "upload failed");
   }
 };
 
@@ -480,7 +497,7 @@ const handleRequest = async (
     return;
   }
   if (method === "POST" && pathname === "/api/logout") {
-    handleLogout(req, res);
+    handleLogout(req, res, config);
     return;
   }
   if ((pathname.startsWith("/api/") || pathname.startsWith("/files/")) && !isAuthenticated(req, config)) {
@@ -511,7 +528,8 @@ const handleRequest = async (
       }
       before = Number(beforeRaw);
     }
-    const page = storage.getMessages({ after, before });
+    const query: MessageQuery = after !== undefined ? { after } : before !== undefined ? { before } : {};
+    const page = storage.getMessagePage(query);
     sendJson(res, 200, { messages: page.messages, lastId: storage.getLastId(), hasMore: page.hasMore });
     return;
   }

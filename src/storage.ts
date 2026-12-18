@@ -9,10 +9,7 @@ type NewMessage = { kind: "text"; text: string } | { kind: "file"; file: FileMet
 
 export type StorageEvent = { type: "message"; message: Message } | { type: "refresh" };
 
-export type MessageQuery = {
-  after?: number | undefined;
-  before?: number | undefined;
-};
+export type MessageQuery = {} | { after: number } | { before: number };
 
 export type MessagePage = {
   messages: Message[];
@@ -53,7 +50,7 @@ const parseWatermark = (raw: string): number => {
 const sanitizeName = (raw: string): string => {
   const base = basename(raw.replaceAll("\\", "/")).replace(UNSAFE_NAME_CHARS, "").trim();
   if (base.length === 0 || base === "." || base === "..") return "file";
-  return base.slice(0, 200);
+  return Array.from(base).slice(0, 200).join("");
 };
 
 const sanitizeMime = (raw: string | undefined): string => {
@@ -62,37 +59,57 @@ const sanitizeMime = (raw: string | undefined): string => {
 };
 
 export class Storage {
-  private readonly _messagesPath: string;
-  private readonly _watermarkPath: string;
-  private readonly _filesDir: string;
+  private readonly _dataDir: string;
   private _messages: Message[] = [];
   private _lastId = 0;
   private _queue: Promise<void> = Promise.resolve();
+  private readonly _uploads = new Set<Promise<FileMeta>>();
   private readonly _listeners = new Set<(event: StorageEvent) => void>();
 
   constructor(dataDir: string) {
-    this._messagesPath = join(dataDir, "messages.jsonl");
-    this._watermarkPath = join(dataDir, "last-id");
-    this._filesDir = join(dataDir, "files");
+    this._dataDir = dataDir;
+  }
+
+  private get _messagesPath(): string {
+    return join(this._dataDir, "messages.jsonl");
+  }
+
+  private get _watermarkPath(): string {
+    return join(this._dataDir, "last-id");
+  }
+
+  private get _filesDir(): string {
+    return join(this._dataDir, "files");
   }
 
   async init(): Promise<void> {
     await mkdir(this._filesDir, { recursive: true });
-    const raw = await readIfExists(this._messagesPath);
-    const complete = raw.length === 0 || raw.endsWith("\n") ? raw : raw.slice(0, raw.lastIndexOf("\n") + 1);
-    if (complete !== raw) await writeAtomic(this._messagesPath, complete);
+    let raw = await readIfExists(this._messagesPath);
+    if (raw.length > 0 && !raw.endsWith("\n")) {
+      const lastBreak = raw.lastIndexOf("\n");
+      const tail = raw.slice(lastBreak + 1);
+      raw = parseMessageJson(tail) ? `${raw}\n` : raw.slice(0, lastBreak + 1);
+      await writeAtomic(this._messagesPath, raw);
+    }
 
-    let maxId = 0;
-    for (const line of complete.split("\n")) {
+    const parsed: Message[] = [];
+    for (const line of raw.split("\n")) {
       if (line.trim().length === 0) continue;
       const message = parseMessageJson(line);
       if (!message) {
         process.stderr.write("share-chat: skipping an unreadable message line\n");
         continue;
       }
-      this._messages.push(message);
-      maxId = Math.max(maxId, message.id);
+      parsed.push(message);
     }
+    parsed.sort((left, right) => left.id - right.id);
+    const seen = new Set<number>();
+    for (const message of parsed) {
+      if (seen.has(message.id)) continue;
+      seen.add(message.id);
+      this._messages.push(message);
+    }
+    const maxId = this._messages.at(-1)?.id ?? 0;
 
     const persisted = parseWatermark(await readIfExists(this._watermarkPath));
     this._lastId = Math.max(persisted, maxId);
@@ -110,12 +127,11 @@ export class Storage {
     return this._lastId;
   }
 
-  getMessages(query: MessageQuery = {}): MessagePage {
-    const after = query.after;
-    if (after !== undefined) {
-      return { messages: this._messages.filter((message) => message.id > after), hasMore: false };
+  getMessagePage(query: MessageQuery = {}): MessagePage {
+    if ("after" in query) {
+      return { messages: this._messages.filter((message) => message.id > query.after), hasMore: false };
     }
-    const before = query.before;
+    const before = "before" in query ? query.before : undefined;
     const filtered =
       before === undefined ? this._messages : this._messages.filter((message) => message.id < before);
     const start = Math.max(0, filtered.length - PAGE_SIZE);
@@ -136,6 +152,11 @@ export class Storage {
     return candidate.startsWith(`${root}${sep}`) ? candidate : null;
   }
 
+  async discardFile(stored: string): Promise<void> {
+    const filePath = this.getFilePath(stored);
+    if (filePath) await unlink(filePath).catch(() => undefined);
+  }
+
   subscribe(listener: (event: StorageEvent) => void): () => void {
     this._listeners.add(listener);
     return () => {
@@ -151,7 +172,22 @@ export class Storage {
     return this._add({ kind: "file", file });
   }
 
-  async saveUpload(input: Readable, rawName: string, rawMime: string | undefined, maxBytes: number): Promise<FileMeta> {
+  saveUpload(input: Readable, rawName: string, rawMime: string | undefined, maxBytes: number): Promise<FileMeta> {
+    const operation = this._saveUpload(input, rawName, rawMime, maxBytes);
+    this._uploads.add(operation);
+    void operation.then(
+      () => this._uploads.delete(operation),
+      () => this._uploads.delete(operation),
+    );
+    return operation;
+  }
+
+  private async _saveUpload(
+    input: Readable,
+    rawName: string,
+    rawMime: string | undefined,
+    maxBytes: number,
+  ): Promise<FileMeta> {
     const stored = randomUUID();
     const target = join(this._filesDir, stored);
     const partial = `${target}.part`;
@@ -262,7 +298,9 @@ export class Storage {
   }
 
   async close(): Promise<void> {
+    while (this._uploads.size > 0) await Promise.allSettled([...this._uploads]);
     await this._queue;
+    this._listeners.clear();
   }
 
   private _add(input: NewMessage): Promise<Message> {
