@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { request as httpRequest, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
-import type { Config } from "../config.js";
+import { readConfig, type Config } from "../config.js";
 import { LocalObjectStore } from "../object_store.js";
 import type { FileMeta, Message } from "../protocol.js";
 import { startChatServer } from "../server.js";
@@ -269,6 +269,10 @@ test("API_TOKENがあればBearerでも認証できる", async (t) => {
     (await fetch(`${app.baseUrl}/api/messages`, { headers: { Authorization: "Bearer wrong" } })).status,
     401,
   );
+  assert.equal(
+    (await fetch(`${app.baseUrl}/api/messages`, { headers: { Authorization: "bearer token-123" } })).status,
+    200,
+  );
 });
 
 test("パスワードの失敗が続くと429を返す", async (t) => {
@@ -499,6 +503,88 @@ test("起動時に残った一時ファイルを削除する", async (t) => {
   const app = await startAt(t, dataDir);
   assert.deepEqual(await readdir(join(dataDir, "tmp")), []);
   assert.equal((await fetch(`${app.baseUrl}/api/messages`)).status, 200);
+});
+
+test("壊れたメッセージがあると孤児掃除をしない", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  const filesDir = join(dataDir, "files");
+  await mkdir(filesDir, { recursive: true });
+  const referenced = randomUUID();
+  const orphan = randomUUID();
+  await writeFile(join(filesDir, referenced), "referenced");
+  await writeFile(join(filesDir, orphan), "orphan");
+  const old = new Date(Date.now() - 48 * 3_600_000);
+  await utimes(join(filesDir, orphan), old, old);
+  await mkdir(messagesDir(dataDir), { recursive: true });
+  await writeFile(
+    join(messagesDir(dataDir), "000000000042.json"),
+    JSON.stringify({ id: 42, ts: Date.now(), kind: "file", file: { stored: referenced } }),
+  );
+
+  await startAt(t, dataDir);
+  assert.equal(existsSync(join(filesDir, referenced)), true);
+  assert.equal(existsSync(join(filesDir, orphan)), true);
+});
+
+test("孤児掃除は古い未参照ファイルだけを消す", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  const filesDir = join(dataDir, "files");
+  await mkdir(filesDir, { recursive: true });
+  const oldOrphan = randomUUID();
+  const newOrphan = randomUUID();
+  await writeFile(join(filesDir, oldOrphan), "old");
+  await writeFile(join(filesDir, newOrphan), "new");
+  const old = new Date(Date.now() - 48 * 3_600_000);
+  await utimes(join(filesDir, oldOrphan), old, old);
+
+  await startAt(t, dataDir);
+  assert.equal(existsSync(join(filesDir, oldOrphan)), false);
+  assert.equal(existsSync(join(filesDir, newOrphan)), true);
+});
+
+test("initを二度呼んでも状態を二重に読み込まない", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  try {
+    const storage = createStorage(dataDir);
+    await storage.init();
+    await storage.addText("once");
+    await storage.init();
+    assert.deepEqual(
+      storage.getMessagePage().messages.map((message) => message.id),
+      [1],
+    );
+    assert.equal(storage.getLastId(), 1);
+    await storage.close();
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("S3の認証情報はペアで揃っていないと起動エラーになる", () => {
+  assert.throws(() => readConfig({ S3_BUCKET: "bucket", S3_ACCESS_KEY_ID: "key" }), /S3_ACCESS_KEY_ID/);
+  assert.throws(
+    () => readConfig({ S3_BUCKET: "bucket", S3_ACCESS_KEY_ID: "key", AWS_SECRET_ACCESS_KEY: "secret" }),
+    /S3_ACCESS_KEY_ID/,
+  );
+  assert.throws(() => readConfig({ S3_BUCKET: "bucket", AWS_ACCESS_KEY_ID: "key" }), /AWS_ACCESS_KEY_ID/);
+  assert.equal(
+    readConfig({ S3_BUCKET: "bucket", S3_ACCESS_KEY_ID: "key", S3_SECRET_ACCESS_KEY: "secret" }).s3?.accessKeyId,
+    "key",
+  );
+  assert.equal(
+    readConfig({ S3_BUCKET: "bucket", AWS_ACCESS_KEY_ID: "key", AWS_SECRET_ACCESS_KEY: "secret" }).s3?.accessKeyId,
+    "key",
+  );
+});
+
+test("S3_REGIONが空なら既定のリージョンを使う", () => {
+  assert.equal(readConfig({ S3_BUCKET: "bucket", S3_REGION: "" }).s3?.region, "us-east-1");
+  assert.equal(readConfig({ S3_BUCKET: "bucket", S3_REGION: "ap-northeast-1" }).s3?.region, "ap-northeast-1");
+});
+
+test("S3モードで5GiBを超える上限は起動エラーになる", () => {
+  assert.throws(() => readConfig({ S3_BUCKET: "bucket", MAX_UPLOAD_MB: "5121" }), /5120/);
+  assert.equal(readConfig({ MAX_UPLOAD_MB: "5121" }).maxUploadBytes, 5121 * 1024 * 1024);
 });
 
 test("appendに失敗したメッセージはメモリに残らない", async (t) => {

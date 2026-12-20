@@ -13,18 +13,21 @@ import {
   S3Client,
   type S3ClientConfig,
 } from "@aws-sdk/client-s3";
-import { parseRange } from "./http/range.js";
+import { parseRange, type ByteRange } from "./http/range.js";
+
+export type ListedObject = {
+  key: string;
+  lastModified: Date | undefined;
+};
 
 export type GetResult = {
   body: Readable;
-  size: number;
-  contentType?: string;
-  contentRange?: string;
+  totalSize: number;
+  range: ByteRange | undefined;
 };
 
 export type HeadResult = {
   size: number;
-  contentType?: string;
 };
 
 export type PutOptions = {
@@ -37,7 +40,8 @@ export interface ObjectStore {
   head(key: string): Promise<HeadResult | null>;
   put(key: string, body: Readable | Buffer, options?: PutOptions): Promise<void>;
   delete(key: string): Promise<void>;
-  list(prefix: string): Promise<string[]>;
+  list(prefix: string): Promise<ListedObject[]>;
+  close(): Promise<void>;
 }
 
 export class InvalidRangeError extends Error {
@@ -77,14 +81,14 @@ export class LocalObjectStore implements ObjectStore {
     const path = this._path(key);
     const info = await stat(path).catch(() => null);
     if (!info?.isFile()) return null;
-    if (range === undefined) return { body: createReadStream(path), size: info.size };
+    if (range === undefined) return { body: createReadStream(path), totalSize: info.size, range: undefined };
     const parsed = parseRange(range, info.size);
     if (parsed === "invalid") throw new InvalidRangeError(info.size);
-    if (parsed === null) return { body: createReadStream(path), size: info.size };
+    if (parsed === null) return { body: createReadStream(path), totalSize: info.size, range: undefined };
     return {
       body: createReadStream(path, { start: parsed.start, end: parsed.end }),
-      size: parsed.end - parsed.start + 1,
-      contentRange: `bytes ${parsed.start}-${parsed.end}/${info.size}`,
+      totalSize: info.size,
+      range: parsed,
     };
   }
 
@@ -116,19 +120,27 @@ export class LocalObjectStore implements ObjectStore {
     });
   }
 
-  async list(prefix: string): Promise<string[]> {
-    const found: string[] = [];
+  async list(prefix: string): Promise<ListedObject[]> {
+    const found: ListedObject[] = [];
     const walk = async (directory: string): Promise<void> => {
       const entries = await readdir(directory, { withFileTypes: true }).catch(() => null);
       if (!entries) return;
       for (const entry of entries) {
         const path = join(directory, entry.name);
-        if (entry.isDirectory()) await walk(path);
-        else found.push(relative(this._root, path).split(sep).join("/"));
+        if (entry.isDirectory()) {
+          await walk(path);
+          continue;
+        }
+        const info = await stat(path).catch(() => null);
+        found.push({ key: relative(this._root, path).split(sep).join("/"), lastModified: info?.mtime });
       }
     };
     await walk(this._path(prefix));
-    return found.sort();
+    return found.sort((left, right) => left.key.localeCompare(right.key));
+  }
+
+  close(): Promise<void> {
+    return Promise.resolve();
   }
 }
 
@@ -159,7 +171,7 @@ export class S3ObjectStore implements ObjectStore {
       responseChecksumValidation: "WHEN_REQUIRED",
     };
     if (options.endpoint !== undefined) config.endpoint = options.endpoint;
-    if (options.accessKeyId && options.secretAccessKey) {
+    if (options.accessKeyId !== undefined && options.secretAccessKey !== undefined) {
       config.credentials = { accessKeyId: options.accessKeyId, secretAccessKey: options.secretAccessKey };
     }
     this._client = new S3Client(config);
@@ -169,7 +181,7 @@ export class S3ObjectStore implements ObjectStore {
     return `${this._prefix}${key}`;
   }
 
-  private _logical(key: string): string {
+  private _stripPrefix(key: string): string {
     return key.startsWith(this._prefix) ? key.slice(this._prefix.length) : key;
   }
 
@@ -183,12 +195,18 @@ export class S3ObjectStore implements ObjectStore {
         }),
       );
       if (!output.Body) return null;
-      return {
-        body: output.Body as Readable,
-        size: output.ContentLength ?? 0,
-        ...(output.ContentType === undefined ? {} : { contentType: output.ContentType }),
-        ...(output.ContentRange === undefined ? {} : { contentRange: output.ContentRange }),
-      };
+      const body = output.Body as Readable;
+      const contentRange = output.ContentRange;
+      const match = contentRange === undefined ? null : /^bytes (\d+)-(\d+)\/(\d+)$/.exec(contentRange);
+      if (match) {
+        const start = Number(match[1]);
+        const end = Number(match[2]);
+        const total = Number(match[3]);
+        if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && Number.isSafeInteger(total)) {
+          return { body, totalSize: total, range: { start, end } };
+        }
+      }
+      return { body, totalSize: output.ContentLength ?? 0, range: undefined };
     } catch (error) {
       if (isMissing(error)) return null;
       if (isInvalidRange(error)) throw new InvalidRangeError((await this.head(key))?.size ?? 0);
@@ -199,10 +217,7 @@ export class S3ObjectStore implements ObjectStore {
   async head(key: string): Promise<HeadResult | null> {
     try {
       const output = await this._client.send(new HeadObjectCommand({ Bucket: this._bucket, Key: this._key(key) }));
-      return {
-        size: output.ContentLength ?? 0,
-        ...(output.ContentType === undefined ? {} : { contentType: output.ContentType }),
-      };
+      return { size: output.ContentLength ?? 0 };
     } catch (error) {
       if (isMissing(error)) return null;
       throw error;
@@ -229,8 +244,8 @@ export class S3ObjectStore implements ObjectStore {
     }
   }
 
-  async list(prefix: string): Promise<string[]> {
-    const keys: string[] = [];
+  async list(prefix: string): Promise<ListedObject[]> {
+    const found: ListedObject[] = [];
     let token: string | undefined;
     do {
       const output = await this._client.send(
@@ -241,10 +256,14 @@ export class S3ObjectStore implements ObjectStore {
         }),
       );
       for (const item of output.Contents ?? []) {
-        if (item.Key) keys.push(this._logical(item.Key));
+        if (item.Key) found.push({ key: this._stripPrefix(item.Key), lastModified: item.LastModified });
       }
       token = output.IsTruncated ? output.NextContinuationToken : undefined;
     } while (token);
-    return keys.sort();
+    return found.sort((left, right) => left.key.localeCompare(right.key));
+  }
+
+  async close(): Promise<void> {
+    this._client.destroy();
   }
 }

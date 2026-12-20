@@ -4,7 +4,6 @@ import type { Config } from "./config.js";
 
 const AUTH_COOKIE = "share_auth";
 const AUTH_MAX_AGE = 31_536_000;
-const BEARER_PREFIX = "Bearer ";
 
 export const LOGIN_PATH = "/api/login";
 export const LOGOUT_PATH = "/api/logout";
@@ -56,9 +55,9 @@ const apiTokenMatches = (provided: string, expected: string): boolean =>
 
 const bearerToken = (req: IncomingMessage): string | null => {
   const header = req.headers.authorization;
-  if (header === undefined || !header.startsWith(BEARER_PREFIX)) return null;
-  const token = header.slice(BEARER_PREFIX.length).trim();
-  return token.length > 0 ? token : null;
+  const match = header === undefined ? null : /^Bearer\s+(.+)$/i.exec(header);
+  const token = match?.[1]?.trim();
+  return token !== undefined && token.length > 0 ? token : null;
 };
 
 const sessionToken = (password: string): string => createHmac("sha256", password).update("share-chat-session").digest("hex");

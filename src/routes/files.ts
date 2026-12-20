@@ -85,14 +85,14 @@ export const registerFileRoutes = (app: Hono<AppEnv>, storage: Storage, config: 
 
   app.get("/files/:stored", async (c) => {
     const stored = c.req.param("stored") ?? "";
-    const file = storage.getFile(stored);
+    const file = storage.findFile(stored);
     if (!file) return sendText(404, "not found");
 
     const rawRange = c.req.header("range");
     const range = rawRange?.includes(",") ? undefined : rawRange;
 
     if (c.req.method === "HEAD") {
-      const head = await storage.headFileObject(stored);
+      const head = await storage.headFile(stored);
       if (!head) return sendText(404, "not found");
       const parsed = range === undefined ? null : parseRange(range, head.size);
       if (parsed === "invalid") return invalidRange(head.size);
@@ -102,13 +102,16 @@ export const registerFileRoutes = (app: Hono<AppEnv>, storage: Storage, config: 
     }
 
     try {
-      const object = await storage.getFileObject(stored, range);
+      const object = await storage.getFile(stored, range);
       if (!object) return sendText(404, "not found");
-      const headers = fileHeaders(file, object.size);
-      if (object.contentRange !== undefined) headers["Content-Range"] = object.contentRange;
+      const size = object.range === undefined ? object.totalSize : object.range.end - object.range.start + 1;
+      const headers = fileHeaders(file, size);
+      if (object.range !== undefined) {
+        headers["Content-Range"] = `bytes ${object.range.start}-${object.range.end}/${object.totalSize}`;
+      }
       c.req.raw.signal.addEventListener("abort", () => object.body.destroy(), { once: true });
       return new Response(Readable.toWeb(object.body) as unknown as ReadableStream, {
-        status: object.contentRange === undefined ? 200 : 206,
+        status: object.range === undefined ? 200 : 206,
         headers,
       });
     } catch (error) {

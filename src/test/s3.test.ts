@@ -9,7 +9,7 @@ import type { Config } from "../config.js";
 import type { FileMeta, Message } from "../protocol.js";
 import { startChatServer, type RunningServer } from "../server.js";
 
-type StoredObject = { body: Buffer; contentType: string };
+type StoredObject = { body: Buffer; contentType: string; lastModified?: Date };
 
 const escapeXml = (value: string): string =>
   value.replace(/[<>&'"]/g, (character) => {
@@ -48,6 +48,10 @@ const parseMockRange = (header: string, size: number): { start: number; end: num
 class S3Mock {
   private readonly _objects = new Map<string, StoredObject>();
   private readonly _server: Server;
+  private readonly _holds = new Map<string, Promise<void>>();
+  private readonly _releases = new Map<string, () => void>();
+  private readonly _failedPuts = new Set<string>();
+  private _pageSize = 1000;
   private _url = "";
 
   constructor() {
@@ -67,8 +71,27 @@ class S3Mock {
     return this._objects;
   }
 
+  get failedPuts(): Set<string> {
+    return this._failedPuts;
+  }
+
+  set pageSize(value: number) {
+    this._pageSize = value;
+  }
+
   keys(): string[] {
     return [...this._objects.keys()].sort();
+  }
+
+  hold(key: string): void {
+    const hold = new Promise<void>((resolveHold) => this._releases.set(key, resolveHold));
+    this._holds.set(key, hold);
+  }
+
+  release(key: string): void {
+    this._releases.get(key)?.();
+    this._releases.delete(key);
+    this._holds.delete(key);
   }
 
   async start(): Promise<void> {
@@ -98,13 +121,21 @@ class S3Mock {
     if (request.method === "GET" && url.searchParams.get("list-type") === "2") {
       const prefix = url.searchParams.get("prefix") ?? "";
       const keys = [...this._objects.keys()].filter((name) => name.startsWith(prefix)).sort();
-      const contents = keys
+      const token = url.searchParams.get("continuation-token");
+      const requested = token === null ? 0 : Number(Buffer.from(token, "base64").toString("utf8"));
+      const start = Number.isSafeInteger(requested) && requested >= 0 ? requested : 0;
+      const end = Math.min(start + this._pageSize, keys.length);
+      const page = keys.slice(start, end);
+      const truncated = end < keys.length;
+      const nextToken = truncated ? Buffer.from(String(end)).toString("base64") : "";
+      const contents = page
         .map((name) => {
           const object = this._objects.get(name);
-          return `<Contents><Key>${escapeXml(name)}</Key><Size>${object?.body.length ?? 0}</Size><StorageClass>STANDARD</StorageClass></Contents>`;
+          const lastModified = object?.lastModified ?? new Date(0);
+          return `<Contents><Key>${escapeXml(name)}</Key><LastModified>${lastModified.toISOString()}</LastModified><Size>${object?.body.length ?? 0}</Size><StorageClass>STANDARD</StorageClass></Contents>`;
         })
         .join("");
-      const xml = `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${bucket}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${keys.length}</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`;
+      const xml = `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${bucket}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${page.length}</KeyCount><MaxKeys>${this._pageSize}</MaxKeys><IsTruncated>${truncated}</IsTruncated>${truncated ? `<NextContinuationToken>${nextToken}</NextContinuationToken>` : ""}${contents}</ListBucketResult>`;
       response.writeHead(200, { "Content-Type": "application/xml" }).end(xml);
       return;
     }
@@ -112,8 +143,18 @@ class S3Mock {
     const object = this._objects.get(key);
 
     if (request.method === "PUT") {
+      if (this._failedPuts.has(key)) {
+        response.writeHead(500, { "Content-Type": "application/xml" }).end(errorXml("InternalError"));
+        return;
+      }
+      const hold = this._holds.get(key);
+      if (hold) await hold;
       const body = await readBody(request);
-      this._objects.set(key, { body, contentType: request.headers["content-type"] ?? "application/octet-stream" });
+      this._objects.set(key, {
+        body,
+        contentType: request.headers["content-type"] ?? "application/octet-stream",
+        lastModified: new Date(),
+      });
       const etag = createHash("md5").update(body).digest("hex");
       response.writeHead(200, { ETag: `"${etag}"` }).end();
       return;
@@ -259,6 +300,7 @@ test("テキストをS3に保存してGETで取得できる", async (t) => {
   const posted = await postText(baseUrlOf(running.server), "hello");
   assert.equal(posted.id, 1);
   assert.equal(mock.keys().includes("share-chat/messages/000000000001.json"), true);
+  assert.equal(mock.objects.get("share-chat/last-id")?.body.toString(), "1\n");
 
   const response = await fetch(`${baseUrlOf(running.server)}/api/messages`);
   const data = (await response.json()) as { messages: Message[]; lastId: number };
@@ -291,6 +333,25 @@ test("S3のファイルをRangeで取得できる", async (t) => {
   assert.equal(ranged.status, 206);
   assert.equal(ranged.headers.get("content-range"), `bytes 2-5/${payload.length}`);
   assert.deepEqual(Buffer.from(await ranged.arrayBuffer()), payload.subarray(2, 6));
+
+  const suffix = await fetch(`${baseUrl}/files/${file.stored}`, { headers: { Range: "bytes=-4" } });
+  assert.equal(suffix.status, 206);
+  assert.deepEqual(Buffer.from(await suffix.arrayBuffer()), payload.subarray(payload.length - 4));
+
+  const multiple = await fetch(`${baseUrl}/files/${file.stored}`, { headers: { Range: "bytes=0-1,3-4" } });
+  assert.equal(multiple.status, 200);
+  assert.deepEqual(Buffer.from(await multiple.arrayBuffer()), payload);
+
+  const head = await fetch(`${baseUrl}/files/${file.stored}`, { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("content-length"), String(payload.length));
+
+  const headRange = await fetch(`${baseUrl}/files/${file.stored}`, {
+    method: "HEAD",
+    headers: { Range: "bytes=2-5" },
+  });
+  assert.equal(headRange.status, 206);
+  assert.equal(headRange.headers.get("content-range"), `bytes 2-5/${payload.length}`);
 
   const invalid = await fetch(`${baseUrl}/files/${file.stored}`, { headers: { Range: "bytes=999-1000" } });
   assert.equal(invalid.status, 416);
@@ -388,12 +449,17 @@ test("壊れたメッセージオブジェクトをスキップする", async (t
   assert.equal(data.lastId, 3);
 });
 
-test("参照されないファイルを起動時に削除する", async (t) => {
+test("参照されない古いファイルだけを起動時に削除する", async (t) => {
   const mock = new S3Mock();
   await mock.start();
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
   const stored = randomUUID();
   mock.objects.set("share-chat/files/orphan", { body: Buffer.from("orphan"), contentType: "text/plain" });
+  mock.objects.set("share-chat/files/new-orphan", {
+    body: Buffer.from("new"),
+    contentType: "text/plain",
+    lastModified: new Date(),
+  });
   mock.objects.set(`share-chat/files/${stored}`, { body: Buffer.from("keep"), contentType: "text/plain" });
   const message: Message = {
     id: 1,
@@ -414,6 +480,7 @@ test("参照されないファイルを起動時に削除する", async (t) => {
   });
 
   assert.equal(mock.objects.has("share-chat/files/orphan"), false);
+  assert.equal(mock.objects.has("share-chat/files/new-orphan"), true);
   assert.equal(mock.objects.has(`share-chat/files/${stored}`), true);
   const response = await fetch(`${baseUrlOf(running.server)}/files/${stored}`);
   assert.equal(response.status, 200);
@@ -457,4 +524,106 @@ test("S3モードでも上限超過と中断で一時ファイルを残さない
     mock.keys().some((key) => key.startsWith("share-chat/files/")),
     false,
   );
+});
+
+test("ListObjectsV2のページングを越えて履歴を読む", async (t) => {
+  const mock = new S3Mock();
+  await mock.start();
+  mock.pageSize = 2;
+  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
+  for (let id = 1; id <= 5; id += 1) {
+    const message: Message = { id, ts: Date.now(), kind: "text", text: `message ${id}` };
+    mock.objects.set(`share-chat/messages/${String(id).padStart(12, "0")}.json`, {
+      body: Buffer.from(JSON.stringify(message)),
+      contentType: "application/json",
+    });
+  }
+  const running = await startWithMock(dataDir, mock);
+  t.after(async () => {
+    await running.close();
+    await rm(dataDir, { recursive: true, force: true });
+    await mock.stop();
+  });
+
+  const response = await fetch(`${baseUrlOf(running.server)}/api/messages`);
+  const data = (await response.json()) as { messages: Message[]; lastId: number };
+  assert.deepEqual(
+    data.messages.map((message) => message.id),
+    [1, 2, 3, 4, 5],
+  );
+  assert.equal(data.lastId, 5);
+});
+
+test("S3にファイル本体がない場合は404を返し削除も失敗しない", async (t) => {
+  const mock = new S3Mock();
+  await mock.start();
+  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
+  const stored = randomUUID();
+  const message: Message = {
+    id: 1,
+    ts: Date.now(),
+    kind: "file",
+    file: { name: "missing.txt", stored, size: 1, mime: "text/plain" },
+  };
+  mock.objects.set("share-chat/messages/000000000001.json", {
+    body: Buffer.from(JSON.stringify(message)),
+    contentType: "application/json",
+  });
+  const running = await startWithMock(dataDir, mock);
+  t.after(async () => {
+    await running.close();
+    await rm(dataDir, { recursive: true, force: true });
+    await mock.stop();
+  });
+
+  const baseUrl = baseUrlOf(running.server);
+  assert.equal((await fetch(`${baseUrl}/files/${stored}`)).status, 404);
+  assert.equal((await fetch(`${baseUrl}/files/${stored}`, { method: "HEAD" })).status, 404);
+  await running.storage.discardFile(stored);
+});
+
+test("S3へのメッセージ保存に失敗したらメモリに残さない", async (t) => {
+  const mock = new S3Mock();
+  await mock.start();
+  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
+  mock.failedPuts.add("share-chat/messages/000000000001.json");
+  const running = await startWithMock(dataDir, mock);
+  t.after(async () => {
+    await running.close();
+    await rm(dataDir, { recursive: true, force: true });
+    await mock.stop();
+  });
+
+  await assert.rejects(running.storage.addText("fails"));
+  assert.equal(running.storage.getLastId(), 0);
+  assert.equal(running.storage.getMessagePage().messages.length, 0);
+
+  mock.failedPuts.delete("share-chat/messages/000000000001.json");
+  assert.equal((await running.storage.addText("next")).id, 1);
+});
+
+test("lastIdはメッセージの配信準備ができてから進む", async (t) => {
+  const mock = new S3Mock();
+  await mock.start();
+  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
+  const running = await startWithMock(dataDir, mock);
+  t.after(async () => {
+    await running.close();
+    await rm(dataDir, { recursive: true, force: true });
+    await mock.stop();
+  });
+
+  mock.hold("share-chat/last-id");
+  const adding = running.storage.addText("hello");
+  await waitFor(async () => mock.objects.has("share-chat/messages/000000000001.json"));
+  await waitFor(async () => running.storage.getLastId() === 1);
+  assert.deepEqual(
+    running.storage.getMessagePage().messages.map((message) => message.id),
+    [1],
+  );
+
+  mock.release("share-chat/last-id");
+  assert.equal((await adding).id, 1);
+  await waitFor(async () => mock.objects.has("share-chat/last-id"));
+  assert.equal(mock.objects.get("share-chat/last-id")?.body.toString(), "1\n");
 });

@@ -15,6 +15,11 @@ export type RunningServer = {
 };
 
 export const startChatServer = async (config: Config): Promise<RunningServer> => {
+  if (config.apiToken !== null && config.sharePassword === null) {
+    process.stderr.write(
+      "share-chat: API_TOKEN is set but SHARE_PASSWORD is not; authentication stays disabled\n",
+    );
+  }
   const logRetentionFailure = (error: unknown): void => {
     process.stderr.write(`share-chat: retention failed: ${String(error)}\n`);
   };

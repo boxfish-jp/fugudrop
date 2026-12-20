@@ -30,6 +30,8 @@ const UNSAFE_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\
 const MESSAGE_PREFIX = "messages/";
 const FILE_PREFIX = "files/";
 const LAST_ID_KEY = "last-id";
+const INIT_CONCURRENCY = 8;
+const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
 
 const messageKey = (id: number): string => `${MESSAGE_PREFIX}${String(id).padStart(12, "0")}.json`;
 const fileKey = (stored: string): string => `${FILE_PREFIX}${stored}`;
@@ -61,6 +63,7 @@ export class Storage {
   private readonly _tempDir: string;
   private _messages: Message[] = [];
   private _lastId = 0;
+  private _initPromise: Promise<void> | null = null;
   private _queue: Promise<void> = Promise.resolve();
   private readonly _uploads = new Set<Promise<FileMeta>>();
   private readonly _listeners = new Set<(event: StorageEvent) => void>();
@@ -70,19 +73,35 @@ export class Storage {
     this._tempDir = tempDir;
   }
 
-  async init(): Promise<void> {
+  init(): Promise<void> {
+    this._initPromise ??= this._init();
+    return this._initPromise;
+  }
+
+  private async _init(): Promise<void> {
     await mkdir(this._tempDir, { recursive: true });
 
+    const objects = await this._store.list(MESSAGE_PREFIX);
     const parsed: Message[] = [];
-    for (const key of await this._store.list(MESSAGE_PREFIX)) {
-      const object = await this._store.get(key);
-      if (!object) continue;
-      const message = parseMessageJson(await readText(object.body));
-      if (!message) {
-        process.stderr.write(`share-chat: skipping an unreadable message object: ${key}\n`);
-        continue;
+    let complete = true;
+    for (let index = 0; index < objects.length; index += INIT_CONCURRENCY) {
+      const slice = objects.slice(index, index + INIT_CONCURRENCY);
+      const loaded = await Promise.all(
+        slice.map(async (object) => {
+          const stored = await this._store.get(object.key);
+          if (!stored) {
+            process.stderr.write(`share-chat: missing message object: ${object.key}\n`);
+            return null;
+          }
+          const message = parseMessageJson(await readText(stored.body));
+          if (!message) process.stderr.write(`share-chat: skipping an unreadable message object: ${object.key}\n`);
+          return message;
+        }),
+      );
+      for (const message of loaded) {
+        if (message) parsed.push(message);
+        else complete = false;
       }
-      parsed.push(message);
     }
     parsed.sort((left, right) => left.id - right.id);
     const seen = new Set<number>();
@@ -95,16 +114,24 @@ export class Storage {
     const maxId = this._messages.at(-1)?.id ?? 0;
     const persisted = parseWatermark((await this._readLastId()) ?? "");
     this._lastId = Math.max(persisted, maxId);
-    if (this._lastId > persisted) await this._writeWatermark(this._lastId);
-
-    const referenced = new Set(
-      this._messages.flatMap((message) => (message.kind === "file" ? [message.file.stored] : [])),
-    );
-    for (const key of await this._store.list(FILE_PREFIX)) {
-      if (referenced.has(key.slice(FILE_PREFIX.length))) continue;
-      await this._store.delete(key).catch((error: unknown) => {
-        process.stderr.write(`share-chat: failed to remove orphan file: ${String(error)}\n`);
+    if (this._lastId > persisted) {
+      await this._writeWatermark(this._lastId).catch((error: unknown) => {
+        process.stderr.write(`share-chat: failed to persist last-id: ${String(error)}\n`);
       });
+    }
+
+    if (complete) {
+      const referenced = new Set(
+        this._messages.flatMap((message) => (message.kind === "file" ? [message.file.stored] : [])),
+      );
+      const cutoff = Date.now() - ORPHAN_GRACE_MS;
+      for (const object of await this._store.list(FILE_PREFIX)) {
+        if (referenced.has(object.key.slice(FILE_PREFIX.length))) continue;
+        if (object.lastModified === undefined || object.lastModified.getTime() > cutoff) continue;
+        await this._store.delete(object.key).catch((error: unknown) => {
+          process.stderr.write(`share-chat: failed to remove orphan file: ${String(error)}\n`);
+        });
+      }
     }
 
     await this._cleanupTemp();
@@ -125,29 +152,25 @@ export class Storage {
     return { messages: filtered.slice(start), hasMore: start > 0 };
   }
 
-  getFile(stored: string): FileMeta | undefined {
+  findFile(stored: string): FileMeta | undefined {
     for (const message of this._messages) {
       if (message.kind === "file" && message.file.stored === stored) return message.file;
     }
     return undefined;
   }
 
-  getFileKey(stored: string): string | null {
-    return STORED_PATTERN.test(stored) ? fileKey(stored) : null;
-  }
-
-  async getFileObject(stored: string, range?: string): Promise<GetResult | null> {
-    const key = this.getFileKey(stored);
+  async getFile(stored: string, range?: string): Promise<GetResult | null> {
+    const key = this._fileKey(stored);
     return key === null ? null : this._store.get(key, range);
   }
 
-  async headFileObject(stored: string): Promise<HeadResult | null> {
-    const key = this.getFileKey(stored);
+  async headFile(stored: string): Promise<HeadResult | null> {
+    const key = this._fileKey(stored);
     return key === null ? null : this._store.head(key);
   }
 
   async discardFile(stored: string): Promise<void> {
-    const key = this.getFileKey(stored);
+    const key = this._fileKey(stored);
     if (key !== null) await this._store.delete(key).catch(() => undefined);
   }
 
@@ -208,6 +231,7 @@ export class Storage {
     while (this._uploads.size > 0) await Promise.allSettled([...this._uploads]);
     await this._queue;
     this._listeners.clear();
+    await this._store.close();
   }
 
   private async _saveUpload(
@@ -306,14 +330,18 @@ export class Storage {
       await this._store.put(messageKey(id), Buffer.from(JSON.stringify(message)), {
         contentType: "application/json",
       });
+      this._messages.push(message);
       this._lastId = id;
       await this._writeWatermark(id).catch((error: unknown) => {
         process.stderr.write(`share-chat: failed to persist last-id: ${String(error)}\n`);
       });
-      this._messages.push(message);
       this._emit({ type: "message", message });
       return message;
     });
+  }
+
+  private _fileKey(stored: string): string | null {
+    return STORED_PATTERN.test(stored) ? fileKey(stored) : null;
   }
 
   private _enqueue<T>(operation: () => Promise<T>): Promise<T> {
