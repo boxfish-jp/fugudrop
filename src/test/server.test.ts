@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { request as httpRequest, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
-import type { Config } from "../config.js";
+import { readConfig, type Config } from "../config.js";
+import { LocalObjectStore } from "../object_store.js";
 import type { FileMeta, Message } from "../protocol.js";
 import { startChatServer } from "../server.js";
 import { Storage } from "../storage.js";
@@ -29,11 +30,35 @@ const testConfig = (dataDir: string, overrides: Partial<Config> = {}): Config =>
   host: "127.0.0.1",
   dataDir,
   sharePassword: null,
+  apiToken: null,
   maxUploadBytes: 1024 * 1024,
   retentionDays: 0,
   trustProxy: false,
+  s3: null,
   ...overrides,
 });
+
+const createStorage = (dataDir: string): Storage => new Storage(new LocalObjectStore(dataDir), join(dataDir, "tmp"));
+
+const messagesDir = (dataDir: string): string => join(dataDir, "messages");
+
+const writeMessageObject = async (dataDir: string, message: Message): Promise<void> => {
+  await mkdir(messagesDir(dataDir), { recursive: true });
+  await writeFile(
+    join(messagesDir(dataDir), `${String(message.id).padStart(12, "0")}.json`),
+    JSON.stringify(message),
+  );
+};
+
+const readMessageObjects = async (dataDir: string): Promise<Message[]> => {
+  const names = await readdir(messagesDir(dataDir)).catch(() => []);
+  const messages = await Promise.all(
+    names.map(async (name) => JSON.parse(await readFile(join(messagesDir(dataDir), name), "utf8")) as Message),
+  );
+  return messages.sort((left, right) => left.id - right.id);
+};
+
+const listDir = (path: string): Promise<string[]> => readdir(path).catch(() => []);
 
 const startAt = async (t: TestContext, dataDir: string, overrides: Partial<Config> = {}): Promise<TestApp> => {
   const running = await startChatServer(testConfig(dataDir, overrides));
@@ -206,7 +231,8 @@ test("サイズ上限を超えたアップロードは413で残骸を残さな�
   } as RequestInit & { duplex: "half" });
   assert.equal(response.status, 413);
 
-  assert.deepEqual(await readdir(join(app.dataDir, "files")), []);
+  assert.deepEqual(await listDir(join(app.dataDir, "files")), []);
+  assert.deepEqual(await readdir(join(app.dataDir, "tmp")), []);
   const listed = await fetch(`${app.baseUrl}/api/messages`);
   const data = (await listed.json()) as { messages: Message[] };
   assert.equal(data.messages.length, 0);
@@ -230,6 +256,23 @@ test("パスワードありでは未認証が401でログイン後に200にな�
 
   const authorized = await fetch(`${app.baseUrl}/api/messages`, { headers: { Cookie: cookie } });
   assert.equal(authorized.status, 200);
+});
+
+test("API_TOKENがあればBearerでも認証できる", async (t) => {
+  const app = await startApp(t, { sharePassword: "secret", apiToken: "token-123" });
+  assert.equal((await fetch(`${app.baseUrl}/api/messages`)).status, 401);
+  assert.equal(
+    (await fetch(`${app.baseUrl}/api/messages`, { headers: { Authorization: "Bearer token-123" } })).status,
+    200,
+  );
+  assert.equal(
+    (await fetch(`${app.baseUrl}/api/messages`, { headers: { Authorization: "Bearer wrong" } })).status,
+    401,
+  );
+  assert.equal(
+    (await fetch(`${app.baseUrl}/api/messages`, { headers: { Authorization: "bearer token-123" } })).status,
+    200,
+  );
 });
 
 test("パスワードの失敗が続くと429を返す", async (t) => {
@@ -329,16 +372,16 @@ test("再起動すると履歴とlastIdを復元する", async (t) => {
   }
 });
 
-test("壊れた行を読み飛ばし重複idは後の行を捨てて昇順に並べる", async (t) => {
+test("壊れたオブジェクトを読み飛ばし重複idは先のオブジェクトを残して昇順に並べる", async (t) => {
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
   const validFirst: Message = { id: 3, ts: Date.now(), kind: "text", text: "first" };
   const validSecond: Message = { id: 1, ts: Date.now(), kind: "text", text: "second" };
-  const duplicate = JSON.stringify({ id: 3, ts: Date.now(), kind: "text", text: "later" });
-  const partial = '{"id":99,"ts":123,"kind":"text","text":"part';
-  await writeFile(
-    join(dataDir, "messages.jsonl"),
-    `${JSON.stringify(validFirst)}\nnot json\n${JSON.stringify({ id: "bad" })}\n${JSON.stringify(validSecond)}\n${duplicate}\n${partial}`,
-  );
+  const duplicate: Message = { id: 3, ts: Date.now(), kind: "text", text: "later" };
+  await writeMessageObject(dataDir, validFirst);
+  await writeMessageObject(dataDir, validSecond);
+  await writeFile(join(messagesDir(dataDir), "000000000099.json"), JSON.stringify(duplicate));
+  await writeFile(join(messagesDir(dataDir), "000000000100.json"), "not json");
+  await writeFile(join(messagesDir(dataDir), "000000000101.json"), JSON.stringify({ id: "bad" }));
 
   const app = await startAt(t, dataDir);
   const response = await fetch(`${app.baseUrl}/api/messages`);
@@ -350,16 +393,12 @@ test("壊れた行を読み飛ばし重複idは後の行を捨てて昇順に並
   assert.equal(data.messages[1] && textOf(data.messages[1]), "first");
   assert.equal(data.lastId, 3);
   assert.equal(Number.isNaN(data.lastId), false);
-
-  const persisted = await readFile(join(dataDir, "messages.jsonl"), "utf8");
-  assert.equal(persisted.endsWith("\n"), true);
-  assert.equal(persisted.includes("partial"), false);
 });
 
-test("改行なしの完全な最終行は残して改行を補う", async (t) => {
+test("last-idがメッセージ最大idより大きければ次はその続きから採番する", async (t) => {
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
-  const finalLine: Message = { id: 4, ts: Date.now(), kind: "text", text: "complete" };
-  await writeFile(join(dataDir, "messages.jsonl"), JSON.stringify(finalLine));
+  await writeMessageObject(dataDir, { id: 4, ts: Date.now(), kind: "text", text: "kept" });
+  await writeFile(join(dataDir, "last-id"), "10\n");
 
   const app = await startAt(t, dataDir);
   const response = await fetch(`${app.baseUrl}/api/messages`);
@@ -368,18 +407,15 @@ test("改行なしの完全な最終行は残して改行を補う", async (t) =
     data.messages.map((message) => message.id),
     [4],
   );
-  assert.equal(data.lastId, 4);
-
-  const persisted = await readFile(join(dataDir, "messages.jsonl"), "utf8");
-  assert.equal(persisted.endsWith("\n"), true);
-  assert.equal(persisted.includes("complete"), true);
+  assert.equal(data.lastId, 10);
+  assert.equal((await app.storage.addText("next")).id, 11);
 });
 
 test("prune後の再起動でもidを再利用しない", async (t) => {
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
   try {
     const old: Message = { id: 7, ts: Date.now() - 10 * 86_400_000, kind: "text", text: "old" };
-    await writeFile(join(dataDir, "messages.jsonl"), `${JSON.stringify(old)}\n`);
+    await writeMessageObject(dataDir, old);
     const config = testConfig(dataDir);
 
     const first = await startChatServer(config);
@@ -416,7 +452,7 @@ test("pruneとaddが同時に走っても新着を消さない", async (t) => {
     kind: "file",
     file: { name: "old.txt", stored, size: 3, mime: "text/plain" },
   };
-  await writeFile(join(dataDir, "messages.jsonl"), `${JSON.stringify(old)}\n`);
+  await writeMessageObject(dataDir, old);
 
   const app = await startAt(t, dataDir);
   const events: string[] = [];
@@ -431,10 +467,7 @@ test("pruneとaddが同時に走っても新着を消さない", async (t) => {
   );
   assert.equal(existsSync(join(filesDir, stored)), false);
 
-  const persisted = (await readFile(join(dataDir, "messages.jsonl"), "utf8"))
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line) as Message);
+  const persisted = await readMessageObjects(dataDir);
   assert.deepEqual(
     persisted.map((message) => message.id),
     [2],
@@ -442,9 +475,9 @@ test("pruneとaddが同時に走っても新着を消さない", async (t) => {
   assert.equal((await app.storage.addText("next")).id, 3);
 });
 
-test("中断したアップロードは.partを残さない", async (t) => {
+test("中断したアップロードは一時ファイルを残さない", async (t) => {
   const app = await startApp(t);
-  const filesDir = join(app.dataDir, "files");
+  const tempDir = join(app.dataDir, "tmp");
   const request = httpRequest(`${app.baseUrl}/api/files?name=partial.bin`, {
     method: "PUT",
     headers: { "Content-Type": "application/octet-stream" },
@@ -452,34 +485,117 @@ test("中断したアップロードは.partを残さない", async (t) => {
   request.on("error", () => undefined);
   request.write(Buffer.alloc(64 * 1024, 1));
 
-  await waitFor(async () => (await readdir(filesDir)).some((name) => name.endsWith(".part")));
+  await waitFor(async () => (await readdir(tempDir)).length > 0);
   request.destroy();
-  await waitFor(async () => (await readdir(filesDir)).length === 0);
+  await waitFor(async () => (await readdir(tempDir)).length === 0);
+  assert.deepEqual(await listDir(join(app.dataDir, "files")), []);
 
   const listed = await fetch(`${app.baseUrl}/api/messages`);
   const data = (await listed.json()) as { messages: Message[] };
   assert.equal(data.messages.length, 0);
 });
 
-test("起動時に残った.partを削除する", async (t) => {
+test("起動時に残った一時ファイルを削除する", async (t) => {
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
-  await mkdir(join(dataDir, "files"), { recursive: true });
-  await writeFile(join(dataDir, "files", "leftover.part"), "x");
+  await mkdir(join(dataDir, "tmp"), { recursive: true });
+  await writeFile(join(dataDir, "tmp", "leftover.part"), "x");
 
   const app = await startAt(t, dataDir);
-  assert.deepEqual(await readdir(join(dataDir, "files")), []);
+  assert.deepEqual(await readdir(join(dataDir, "tmp")), []);
   assert.equal((await fetch(`${app.baseUrl}/api/messages`)).status, 200);
+});
+
+test("壊れたメッセージがあると孤児掃除をしない", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  const filesDir = join(dataDir, "files");
+  await mkdir(filesDir, { recursive: true });
+  const referenced = randomUUID();
+  const orphan = randomUUID();
+  await writeFile(join(filesDir, referenced), "referenced");
+  await writeFile(join(filesDir, orphan), "orphan");
+  const old = new Date(Date.now() - 48 * 3_600_000);
+  await utimes(join(filesDir, orphan), old, old);
+  await mkdir(messagesDir(dataDir), { recursive: true });
+  await writeFile(
+    join(messagesDir(dataDir), "000000000042.json"),
+    JSON.stringify({ id: 42, ts: Date.now(), kind: "file", file: { stored: referenced } }),
+  );
+
+  await startAt(t, dataDir);
+  assert.equal(existsSync(join(filesDir, referenced)), true);
+  assert.equal(existsSync(join(filesDir, orphan)), true);
+});
+
+test("孤児掃除は古い未参照ファイルだけを消す", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  const filesDir = join(dataDir, "files");
+  await mkdir(filesDir, { recursive: true });
+  const oldOrphan = randomUUID();
+  const newOrphan = randomUUID();
+  await writeFile(join(filesDir, oldOrphan), "old");
+  await writeFile(join(filesDir, newOrphan), "new");
+  const old = new Date(Date.now() - 48 * 3_600_000);
+  await utimes(join(filesDir, oldOrphan), old, old);
+
+  await startAt(t, dataDir);
+  assert.equal(existsSync(join(filesDir, oldOrphan)), false);
+  assert.equal(existsSync(join(filesDir, newOrphan)), true);
+});
+
+test("initを二度呼んでも状態を二重に読み込まない", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  try {
+    const storage = createStorage(dataDir);
+    await storage.init();
+    await storage.addText("once");
+    await storage.init();
+    assert.deepEqual(
+      storage.getMessagePage().messages.map((message) => message.id),
+      [1],
+    );
+    assert.equal(storage.getLastId(), 1);
+    await storage.close();
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("S3の認証情報はペアで揃っていないと起動エラーになる", () => {
+  assert.throws(() => readConfig({ S3_BUCKET: "bucket", S3_ACCESS_KEY_ID: "key" }), /S3_ACCESS_KEY_ID/);
+  assert.throws(
+    () => readConfig({ S3_BUCKET: "bucket", S3_ACCESS_KEY_ID: "key", AWS_SECRET_ACCESS_KEY: "secret" }),
+    /S3_ACCESS_KEY_ID/,
+  );
+  assert.throws(() => readConfig({ S3_BUCKET: "bucket", AWS_ACCESS_KEY_ID: "key" }), /AWS_ACCESS_KEY_ID/);
+  assert.equal(
+    readConfig({ S3_BUCKET: "bucket", S3_ACCESS_KEY_ID: "key", S3_SECRET_ACCESS_KEY: "secret" }).s3?.accessKeyId,
+    "key",
+  );
+  assert.equal(
+    readConfig({ S3_BUCKET: "bucket", AWS_ACCESS_KEY_ID: "key", AWS_SECRET_ACCESS_KEY: "secret" }).s3?.accessKeyId,
+    "key",
+  );
+});
+
+test("S3_REGIONが空なら既定のリージョンを使う", () => {
+  assert.equal(readConfig({ S3_BUCKET: "bucket", S3_REGION: "" }).s3?.region, "us-east-1");
+  assert.equal(readConfig({ S3_BUCKET: "bucket", S3_REGION: "ap-northeast-1" }).s3?.region, "ap-northeast-1");
+});
+
+test("S3モードで5GiBを超える上限は起動エラーになる", () => {
+  assert.throws(() => readConfig({ S3_BUCKET: "bucket", MAX_UPLOAD_MB: "5121" }), /5120/);
+  assert.equal(readConfig({ MAX_UPLOAD_MB: "5121" }).maxUploadBytes, 5121 * 1024 * 1024);
 });
 
 test("appendに失敗したメッセージはメモリに残らない", async (t) => {
   const app = await startApp(t);
   const first = await app.storage.addText("first");
-  const messagesPath = join(app.dataDir, "messages.jsonl");
-  await chmod(messagesPath, 0o444);
+  const messagesPath = messagesDir(app.dataDir);
+  await chmod(messagesPath, 0o555);
   try {
     await assert.rejects(app.storage.addText("fails"));
   } finally {
-    await chmod(messagesPath, 0o644);
+    await chmod(messagesPath, 0o755);
   }
   assert.deepEqual(
     app.storage.getMessagePage().messages.map((message) => message.id),
@@ -491,8 +607,8 @@ test("appendに失敗したメッセージはメモリに残らない", async (t
 test("addFileに失敗したアップロードは保存ファイルを残さない", async (t) => {
   const app = await startApp(t);
   await app.storage.addText("create the log");
-  const messagesPath = join(app.dataDir, "messages.jsonl");
-  await chmod(messagesPath, 0o444);
+  const messagesPath = messagesDir(app.dataDir);
+  await chmod(messagesPath, 0o555);
   try {
     const response = await fetch(`${app.baseUrl}/api/files?name=orphan.txt`, {
       method: "PUT",
@@ -501,15 +617,15 @@ test("addFileに失敗したアップロードは保存ファイルを残さな�
     });
     assert.equal(response.status, 500);
   } finally {
-    await chmod(messagesPath, 0o644);
+    await chmod(messagesPath, 0o755);
   }
-  assert.deepEqual(await readdir(join(app.dataDir, "files")), []);
+  assert.deepEqual(await listDir(join(app.dataDir, "files")), []);
 });
 
 test("closeは進行中のアップロードを待つ", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
   try {
-    const storage = new Storage(dataDir);
+    const storage = createStorage(dataDir);
     await storage.init();
     const input = new PassThrough();
     const saving = storage.saveUpload(input, "pending.bin", "application/octet-stream", 1024);

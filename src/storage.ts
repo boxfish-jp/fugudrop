@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { createWriteStream } from "node:fs";
-import { appendFile, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
-import { basename, join, resolve, sep } from "node:path";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdir, readdir, unlink } from "node:fs/promises";
+import { join } from "node:path";
 import type { Readable } from "node:stream";
+import type { GetResult, HeadResult, ObjectStore } from "./object_store.js";
 import { parseMessageJson, type FileMeta, type Message } from "./protocol.js";
 
 type NewMessage = { kind: "text"; text: string } | { kind: "file"; file: FileMeta };
@@ -26,21 +27,14 @@ export class UploadTooLargeError extends Error {
 const PAGE_SIZE = 100;
 const STORED_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const UNSAFE_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const MESSAGE_PREFIX = "messages/";
+const FILE_PREFIX = "files/";
+const LAST_ID_KEY = "last-id";
+const INIT_CONCURRENCY = 8;
+const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
 
-const readIfExists = async (path: string): Promise<string> => {
-  try {
-    return await readFile(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
-    throw error;
-  }
-};
-
-const writeAtomic = async (path: string, content: string): Promise<void> => {
-  const temporary = `${path}.tmp`;
-  await writeFile(temporary, content, "utf8");
-  await rename(temporary, path);
-};
+const messageKey = (id: number): string => `${MESSAGE_PREFIX}${String(id).padStart(12, "0")}.json`;
+const fileKey = (stored: string): string => `${FILE_PREFIX}${stored}`;
 
 const parseWatermark = (raw: string): number => {
   const value = Number(raw.trim());
@@ -48,7 +42,7 @@ const parseWatermark = (raw: string): number => {
 };
 
 const sanitizeName = (raw: string): string => {
-  const base = basename(raw.replaceAll("\\", "/")).replace(UNSAFE_NAME_CHARS, "").trim();
+  const base = raw.replaceAll("\\", "/").split("/").at(-1)?.replace(UNSAFE_NAME_CHARS, "").trim() ?? "";
   if (base.length === 0 || base === "." || base === "..") return "file";
   return Array.from(base).slice(0, 200).join("");
 };
@@ -58,49 +52,56 @@ const sanitizeMime = (raw: string | undefined): string => {
   return /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(value) ? value : "application/octet-stream";
 };
 
+const readText = async (stream: Readable): Promise<string> => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  return Buffer.concat(chunks).toString("utf8");
+};
+
 export class Storage {
-  private readonly _dataDir: string;
+  private readonly _store: ObjectStore;
+  private readonly _tempDir: string;
   private _messages: Message[] = [];
   private _lastId = 0;
+  private _initPromise: Promise<void> | null = null;
   private _queue: Promise<void> = Promise.resolve();
   private readonly _uploads = new Set<Promise<FileMeta>>();
   private readonly _listeners = new Set<(event: StorageEvent) => void>();
 
-  constructor(dataDir: string) {
-    this._dataDir = dataDir;
+  constructor(store: ObjectStore, tempDir: string) {
+    this._store = store;
+    this._tempDir = tempDir;
   }
 
-  private get _messagesPath(): string {
-    return join(this._dataDir, "messages.jsonl");
+  init(): Promise<void> {
+    this._initPromise ??= this._init();
+    return this._initPromise;
   }
 
-  private get _watermarkPath(): string {
-    return join(this._dataDir, "last-id");
-  }
+  private async _init(): Promise<void> {
+    await mkdir(this._tempDir, { recursive: true });
 
-  private get _filesDir(): string {
-    return join(this._dataDir, "files");
-  }
-
-  async init(): Promise<void> {
-    await mkdir(this._filesDir, { recursive: true });
-    let raw = await readIfExists(this._messagesPath);
-    if (raw.length > 0 && !raw.endsWith("\n")) {
-      const lastBreak = raw.lastIndexOf("\n");
-      const tail = raw.slice(lastBreak + 1);
-      raw = parseMessageJson(tail) ? `${raw}\n` : raw.slice(0, lastBreak + 1);
-      await writeAtomic(this._messagesPath, raw);
-    }
-
+    const objects = await this._store.list(MESSAGE_PREFIX);
     const parsed: Message[] = [];
-    for (const line of raw.split("\n")) {
-      if (line.trim().length === 0) continue;
-      const message = parseMessageJson(line);
-      if (!message) {
-        process.stderr.write("share-chat: skipping an unreadable message line\n");
-        continue;
+    let complete = true;
+    for (let index = 0; index < objects.length; index += INIT_CONCURRENCY) {
+      const slice = objects.slice(index, index + INIT_CONCURRENCY);
+      const loaded = await Promise.all(
+        slice.map(async (object) => {
+          const stored = await this._store.get(object.key);
+          if (!stored) {
+            process.stderr.write(`share-chat: missing message object: ${object.key}\n`);
+            return null;
+          }
+          const message = parseMessageJson(await readText(stored.body));
+          if (!message) process.stderr.write(`share-chat: skipping an unreadable message object: ${object.key}\n`);
+          return message;
+        }),
+      );
+      for (const message of loaded) {
+        if (message) parsed.push(message);
+        else complete = false;
       }
-      parsed.push(message);
     }
     parsed.sort((left, right) => left.id - right.id);
     const seen = new Set<number>();
@@ -109,18 +110,31 @@ export class Storage {
       seen.add(message.id);
       this._messages.push(message);
     }
+
     const maxId = this._messages.at(-1)?.id ?? 0;
-
-    const persisted = parseWatermark(await readIfExists(this._watermarkPath));
+    const persisted = parseWatermark((await this._readLastId()) ?? "");
     this._lastId = Math.max(persisted, maxId);
-    if (this._lastId > persisted) await this._writeWatermark(this._lastId);
+    if (this._lastId > persisted) {
+      await this._writeWatermark(this._lastId).catch((error: unknown) => {
+        process.stderr.write(`share-chat: failed to persist last-id: ${String(error)}\n`);
+      });
+    }
 
-    const entries = await readdir(this._filesDir);
-    await Promise.all(
-      entries
-        .filter((entry) => entry.endsWith(".part"))
-        .map((entry) => unlink(join(this._filesDir, entry)).catch(() => undefined)),
-    );
+    if (complete) {
+      const referenced = new Set(
+        this._messages.flatMap((message) => (message.kind === "file" ? [message.file.stored] : [])),
+      );
+      const cutoff = Date.now() - ORPHAN_GRACE_MS;
+      for (const object of await this._store.list(FILE_PREFIX)) {
+        if (referenced.has(object.key.slice(FILE_PREFIX.length))) continue;
+        if (object.lastModified === undefined || object.lastModified.getTime() > cutoff) continue;
+        await this._store.delete(object.key).catch((error: unknown) => {
+          process.stderr.write(`share-chat: failed to remove orphan file: ${String(error)}\n`);
+        });
+      }
+    }
+
+    await this._cleanupTemp();
   }
 
   getLastId(): number {
@@ -138,23 +152,26 @@ export class Storage {
     return { messages: filtered.slice(start), hasMore: start > 0 };
   }
 
-  getFile(stored: string): FileMeta | undefined {
+  findFile(stored: string): FileMeta | undefined {
     for (const message of this._messages) {
       if (message.kind === "file" && message.file.stored === stored) return message.file;
     }
     return undefined;
   }
 
-  getFilePath(stored: string): string | null {
-    if (!STORED_PATTERN.test(stored)) return null;
-    const root = resolve(this._filesDir);
-    const candidate = resolve(root, stored);
-    return candidate.startsWith(`${root}${sep}`) ? candidate : null;
+  async getFile(stored: string, range?: string): Promise<GetResult | null> {
+    const key = this._fileKey(stored);
+    return key === null ? null : this._store.get(key, range);
+  }
+
+  async headFile(stored: string): Promise<HeadResult | null> {
+    const key = this._fileKey(stored);
+    return key === null ? null : this._store.head(key);
   }
 
   async discardFile(stored: string): Promise<void> {
-    const filePath = this.getFilePath(stored);
-    if (filePath) await unlink(filePath).catch(() => undefined);
+    const key = this._fileKey(stored);
+    if (key !== null) await this._store.delete(key).catch(() => undefined);
   }
 
   subscribe(listener: (event: StorageEvent) => void): () => void {
@@ -186,6 +203,37 @@ export class Storage {
     return operation;
   }
 
+  async prune(retentionDays: number): Promise<void> {
+    if (retentionDays <= 0) return;
+    const cutoff = Date.now() - retentionDays * 86_400_000;
+    const stale = this._messages.filter((message) => message.ts < cutoff);
+    if (stale.length === 0) return;
+
+    await this._enqueue(async () => {
+      const removed: Message[] = [];
+      for (const message of stale) {
+        try {
+          await this._store.delete(messageKey(message.id));
+          if (message.kind === "file") await this._store.delete(fileKey(message.file.stored));
+          removed.push(message);
+        } catch (error) {
+          process.stderr.write(`share-chat: failed to prune message ${message.id}: ${String(error)}\n`);
+        }
+      }
+      if (removed.length === 0) return;
+      const removedIds = new Set(removed.map((message) => message.id));
+      this._messages = this._messages.filter((message) => !removedIds.has(message.id));
+      this._emit({ type: "refresh" });
+    });
+  }
+
+  async close(): Promise<void> {
+    while (this._uploads.size > 0) await Promise.allSettled([...this._uploads]);
+    await this._queue;
+    this._listeners.clear();
+    await this._store.close();
+  }
+
   private async _saveUpload(
     input: Readable,
     rawName: string,
@@ -193,18 +241,25 @@ export class Storage {
     maxBytes: number,
   ): Promise<FileMeta> {
     const stored = randomUUID();
-    const target = join(this._filesDir, stored);
-    const partial = `${target}.part`;
-    const output = createWriteStream(partial, { flags: "wx" });
+    const temporary = join(this._tempDir, `${stored}.part`);
+    const mime = sanitizeMime(rawMime);
+    const size = await this._writeTemporary(input, temporary, maxBytes);
+    try {
+      await this._store.put(fileKey(stored), createReadStream(temporary), { contentType: mime, size });
+    } finally {
+      await unlink(temporary).catch(() => undefined);
+    }
+    return { name: sanitizeName(rawName), stored, size, mime };
+  }
+
+  private async _writeTemporary(input: Readable, path: string, maxBytes: number): Promise<number> {
+    const output = createWriteStream(path, { flags: "wx" });
     let size = 0;
     let exceeded = false;
     let ended = false;
 
-    const cleanup = async (): Promise<void> => {
-      if (!output.closed) {
-        await new Promise<void>((resolveClose) => output.once("close", resolveClose));
-      }
-      await unlink(partial).catch(() => undefined);
+    const closeOutput = async (): Promise<void> => {
+      if (!output.closed) await new Promise<void>((resolveClose) => output.once("close", resolveClose));
     };
 
     try {
@@ -253,58 +308,17 @@ export class Storage {
         output.on("error", fail);
       });
     } catch (error) {
-      await cleanup();
+      await closeOutput();
+      await unlink(path).catch(() => undefined);
       throw error;
     }
 
+    await closeOutput();
     if (exceeded) {
-      await cleanup();
+      await unlink(path).catch(() => undefined);
       throw new UploadTooLargeError();
     }
-
-    try {
-      await rename(partial, target);
-    } catch (error) {
-      await cleanup();
-      throw error;
-    }
-    return {
-      name: sanitizeName(rawName),
-      stored,
-      size,
-      mime: sanitizeMime(rawMime),
-    };
-  }
-
-  async prune(retentionDays: number): Promise<void> {
-    if (retentionDays <= 0) return;
-    const cutoff = Date.now() - retentionDays * 86_400_000;
-    const snapshot = [...this._messages];
-    const stale = snapshot.filter((message) => message.ts < cutoff);
-    if (stale.length === 0) return;
-
-    await this._enqueue(async () => {
-      const staleIds = new Set(stale.map((message) => message.id));
-      const removed = this._messages.filter((message) => staleIds.has(message.id));
-      if (removed.length === 0) return;
-      const remaining = this._messages.filter((message) => !staleIds.has(message.id));
-      await this._rewriteMessages(remaining);
-      this._messages = remaining;
-      await Promise.all(
-        removed.map((message) =>
-          message.kind === "file"
-            ? unlink(join(this._filesDir, message.file.stored)).catch(() => undefined)
-            : undefined,
-        ),
-      );
-      this._emit({ type: "refresh" });
-    });
-  }
-
-  async close(): Promise<void> {
-    while (this._uploads.size > 0) await Promise.allSettled([...this._uploads]);
-    await this._queue;
-    this._listeners.clear();
+    return size;
   }
 
   private _add(input: NewMessage): Promise<Message> {
@@ -313,7 +327,9 @@ export class Storage {
       const ts = Date.now();
       const message: Message =
         input.kind === "text" ? { id, ts, kind: "text", text: input.text } : { id, ts, kind: "file", file: input.file };
-      await appendFile(this._messagesPath, `${JSON.stringify(message)}\n`, "utf8");
+      await this._store.put(messageKey(id), Buffer.from(JSON.stringify(message)), {
+        contentType: "application/json",
+      });
       this._messages.push(message);
       this._lastId = id;
       await this._writeWatermark(id).catch((error: unknown) => {
@@ -322,6 +338,10 @@ export class Storage {
       this._emit({ type: "message", message });
       return message;
     });
+  }
+
+  private _fileKey(stored: string): string | null {
+    return STORED_PATTERN.test(stored) ? fileKey(stored) : null;
   }
 
   private _enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -343,12 +363,17 @@ export class Storage {
     }
   }
 
-  private _rewriteMessages(messages: Message[]): Promise<void> {
-    const body = messages.map((message) => JSON.stringify(message)).join("\n");
-    return writeAtomic(this._messagesPath, messages.length > 0 ? `${body}\n` : "");
+  private async _readLastId(): Promise<string | null> {
+    const object = await this._store.get(LAST_ID_KEY);
+    return object ? readText(object.body) : null;
   }
 
   private _writeWatermark(id: number): Promise<void> {
-    return writeAtomic(this._watermarkPath, `${id}\n`);
+    return this._store.put(LAST_ID_KEY, Buffer.from(`${id}\n`), { contentType: "text/plain" });
+  }
+
+  private async _cleanupTemp(): Promise<void> {
+    const entries = await readdir(this._tempDir).catch(() => []);
+    for (const entry of entries) await unlink(join(this._tempDir, entry)).catch(() => undefined);
   }
 }
