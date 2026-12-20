@@ -4,6 +4,7 @@ import type { Config } from "./config.js";
 
 const AUTH_COOKIE = "share_auth";
 const AUTH_MAX_AGE = 31_536_000;
+const BEARER_PREFIX = "Bearer ";
 
 export const LOGIN_PATH = "/api/login";
 export const LOGOUT_PATH = "/api/logout";
@@ -48,6 +49,18 @@ const passwordDigest = (password: string): Buffer => createHmac("sha256", "share
 export const passwordMatches = (provided: string, expected: string): boolean =>
   timingSafeEqual(passwordDigest(provided), passwordDigest(expected));
 
+const tokenDigest = (token: string): Buffer => createHmac("sha256", "share-chat-api-token").update(token).digest();
+
+const apiTokenMatches = (provided: string, expected: string): boolean =>
+  timingSafeEqual(tokenDigest(provided), tokenDigest(expected));
+
+const bearerToken = (req: IncomingMessage): string | null => {
+  const header = req.headers.authorization;
+  if (header === undefined || !header.startsWith(BEARER_PREFIX)) return null;
+  const token = header.slice(BEARER_PREFIX.length).trim();
+  return token.length > 0 ? token : null;
+};
+
 const sessionToken = (password: string): string => createHmac("sha256", password).update("share-chat-session").digest("hex");
 
 const constantTimeEqual = (left: string, right: string): boolean => {
@@ -67,9 +80,11 @@ const parseCookies = (header: string | undefined): Map<string, string> => {
 };
 
 export const isAuthenticated = (req: IncomingMessage, config: Config): boolean => {
+  const bearer = bearerToken(req);
+  if (bearer !== null && config.apiToken !== null && apiTokenMatches(bearer, config.apiToken)) return true;
   if (!config.sharePassword) return true;
-  const token = parseCookies(req.headers.cookie).get(AUTH_COOKIE);
-  return token !== undefined && constantTimeEqual(token, sessionToken(config.sharePassword));
+  const cookie = parseCookies(req.headers.cookie).get(AUTH_COOKIE);
+  return cookie !== undefined && constantTimeEqual(cookie, sessionToken(config.sharePassword));
 };
 
 export const clientAddress = (req: IncomingMessage, config: Config): string => {

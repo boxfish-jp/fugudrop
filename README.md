@@ -10,7 +10,7 @@
 
 - Node.js 22.12 以上。
 - Linux で動作確認済み。
-- 実行時は `hono` と `@hono/node-server` を使う。ビルドには `typescript` と `@types/node` を使う。
+- 実行時は `hono`、`@hono/node-server`、`@aws-sdk/client-s3` を使う。ビルドには `typescript` と `@types/node` を使う。
 
 ## 起動
 
@@ -45,11 +45,19 @@ node dist/server.js
 | --- | --- | --- |
 | `PORT` | `8080` | 待ち受けるポート |
 | `HOST` | `0.0.0.0` | 待ち受けるアドレス。スマホから使うなら `0.0.0.0` のままでよい（LAN IP も含まれる）。LAN IP を指定すると `localhost` では繋がらない |
-| `DATA_DIR` | `./data` | メッセージとファイルの保存先。既定値は起動時のカレントディレクトリ基準 |
+| `DATA_DIR` | `./data` | ローカルモードの保存先。S3 モードでも一時ファイルに使う。既定値は起動時のカレントディレクトリ基準 |
 | `SHARE_PASSWORD` | なし | 設定すると API とファイルに認証が必要になる |
+| `API_TOKEN` | なし | 設定すると `Authorization: Bearer <token>` でも認証できる。ショートカット用。`SHARE_PASSWORD` の cookie 認証と併用できる |
 | `MAX_UPLOAD_MB` | `1024` | 1 ファイルの上限（MB） |
 | `RETENTION_DAYS` | `0` | 0 より大きい場合に、この日数より古いメッセージとファイルを削除する（0 は無期限、負値・数値以外は起動エラー） |
 | `TRUST_PROXY` | `false` | 単一の信頼できるリバースプロキシ配下で `true` にする。`true` のときだけ `X-Forwarded-For` の右端を IP として使い、`X-Forwarded-Proto` を Secure cookie の判定に使う |
+| `S3_ENDPOINT` | なし | S3 互換ストレージのエンドポイント。未指定なら AWS の既定 |
+| `S3_REGION` | `us-east-1` | S3 のリージョン |
+| `S3_BUCKET` | なし | 設定すると S3 モード。未設定ならローカルモード |
+| `S3_PREFIX` | `share-chat/` | S3 上のキーの前置き |
+| `S3_ACCESS_KEY_ID` | `AWS_ACCESS_KEY_ID` | S3 のアクセスキー |
+| `S3_SECRET_ACCESS_KEY` | `AWS_SECRET_ACCESS_KEY` | S3 のシークレットキー |
+| `S3_FORCE_PATH_STYLE` | `true` | パススタイルのアドレス指定。`false` で仮想ホスト形式 |
 
 `TRUST_PROXY` は単一の信頼できるリバースプロキシを想定しています。多段プロキシや、不特定のクライアントが `X-Forwarded-*` を付けられる環境では `true` にしないでください。
 
@@ -60,4 +68,36 @@ SHARE_PASSWORD=change-me DATA_DIR="$HOME/share-chat-data" node dist/server.js
 # http://localhost:8080
 ```
 
-`RETENTION_DAYS` を 0 より大きくすると、起動時と 1 時間ごとに古いメッセージとファイルを削除します。必要なデータは `DATA_DIR` ごとバックアップしてください。
+`RETENTION_DAYS` を 0 より大きくすると、起動時と 1 時間ごとに古いメッセージとファイルを削除します。
+
+## S3 モード
+
+`S3_BUCKET` を設定すると、メッセージ履歴・ID の watermark・アップロードファイルを S3 互換ストレージに保存します。未設定ならローカルモードです。
+
+S3 モードでも `DATA_DIR` はアップロード中の一時ファイルに使います。常時保存するデータは S3 側だけです。
+
+```bash
+S3_ENDPOINT=http://s3.example.internal:7070 \
+S3_BUCKET=my-bucket \
+S3_PREFIX=share-chat/ \
+S3_ACCESS_KEY_ID=... \
+S3_SECRET_ACCESS_KEY=... \
+node dist/server.js
+```
+
+- Tailscale 経由で別ホストの S3 を使う場合は、そのホスト名を `S3_ENDPOINT` にする。同じホストなら `http://127.0.0.1:7070`。
+- 認証情報は環境変数か、S3 側の IAM ロールなどで渡す。リポジトリや `.env` をコミットしない。
+- パススタイルが既定（`S3_FORCE_PATH_STYLE=true`）。MinIO などではこのままで動く。
+- `.env.example` に設定例がある。
+
+## 保存先
+
+- ローカルモード（既定）: `DATA_DIR/messages/<id>.json`、`DATA_DIR/last-id`、`DATA_DIR/files/<uuid>`。
+- S3 モード: `S3_PREFIX/messages/<id>.json`、`S3_PREFIX/last-id`、`S3_PREFIX/files/<uuid>`。
+- どちらのモードでも、アップロード中の一時ファイルは `DATA_DIR/tmp` に置き、完了・失敗・中断時に消す。
+
+必要なデータは、ローカルモードなら `DATA_DIR`、S3 モードならバケットの `S3_PREFIX` をバックアップしてください。
+
+## ショートカット
+
+iOS の共有シートから送る手順は [docs/ios-shortcut.md](docs/ios-shortcut.md) に書いています。

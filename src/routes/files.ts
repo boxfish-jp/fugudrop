@@ -1,11 +1,10 @@
-import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
 import { Readable } from "node:stream";
 import type { Hono } from "hono";
 import type { Config } from "../config.js";
 import type { AppEnv } from "../http/env.js";
 import { parseRange } from "../http/range.js";
 import { sendJson, sendText } from "../http/response.js";
+import { InvalidRangeError } from "../object_store.js";
 import type { FileMeta, Message } from "../protocol.js";
 import { Storage, UploadTooLargeError } from "../storage.js";
 
@@ -35,6 +34,25 @@ const contentDisposition = (name: string, mime: string): string => {
   const fallback = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
   return `${kind}; filename="${fallback}"; filename*=UTF-8''${encodeFilename(name)}`;
 };
+
+const fileHeaders = (file: FileMeta, size: number): Record<string, string> => ({
+  "Content-Type": file.mime === "text/plain" ? "text/plain; charset=utf-8" : file.mime,
+  "Content-Length": String(size),
+  "Accept-Ranges": "bytes",
+  "Content-Disposition": contentDisposition(file.name, file.mime),
+  "Cache-Control": "private, max-age=3600",
+  "X-Content-Type-Options": "nosniff",
+});
+
+const invalidRange = (size: number): Response =>
+  new Response(null, {
+    status: 416,
+    headers: {
+      "Content-Range": `bytes */${size}`,
+      "Accept-Ranges": "bytes",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
 
 export const registerFileRoutes = (app: Hono<AppEnv>, storage: Storage, config: Config): void => {
   app.put("/api/files", async (c) => {
@@ -68,42 +86,34 @@ export const registerFileRoutes = (app: Hono<AppEnv>, storage: Storage, config: 
   app.get("/files/:stored", async (c) => {
     const stored = c.req.param("stored") ?? "";
     const file = storage.getFile(stored);
-    const filePath = storage.getFilePath(stored);
-    if (!file || !filePath) return sendText(404, "not found");
-    const info = await stat(filePath).catch(() => null);
-    if (!info?.isFile()) return sendText(404, "not found");
+    if (!file) return sendText(404, "not found");
 
-    const range = parseRange(c.req.header("range"), info.size);
-    if (range === "invalid") {
-      return new Response(null, {
-        status: 416,
-        headers: {
-          "Content-Range": `bytes */${info.size}`,
-          "Accept-Ranges": "bytes",
-          "X-Content-Type-Options": "nosniff",
-        },
+    const rawRange = c.req.header("range");
+    const range = rawRange?.includes(",") ? undefined : rawRange;
+
+    if (c.req.method === "HEAD") {
+      const head = await storage.headFileObject(stored);
+      if (!head) return sendText(404, "not found");
+      const parsed = range === undefined ? null : parseRange(range, head.size);
+      if (parsed === "invalid") return invalidRange(head.size);
+      const headers = fileHeaders(file, parsed === null ? head.size : parsed.end - parsed.start + 1);
+      if (parsed !== null) headers["Content-Range"] = `bytes ${parsed.start}-${parsed.end}/${head.size}`;
+      return new Response(null, { status: parsed === null ? 200 : 206, headers });
+    }
+
+    try {
+      const object = await storage.getFileObject(stored, range);
+      if (!object) return sendText(404, "not found");
+      const headers = fileHeaders(file, object.size);
+      if (object.contentRange !== undefined) headers["Content-Range"] = object.contentRange;
+      c.req.raw.signal.addEventListener("abort", () => object.body.destroy(), { once: true });
+      return new Response(Readable.toWeb(object.body) as unknown as ReadableStream, {
+        status: object.contentRange === undefined ? 200 : 206,
+        headers,
       });
+    } catch (error) {
+      if (error instanceof InvalidRangeError) return invalidRange(error.size);
+      throw error;
     }
-
-    const headers: Record<string, string> = {
-      "Content-Type": file.mime === "text/plain" ? "text/plain; charset=utf-8" : file.mime,
-      "Accept-Ranges": "bytes",
-      "Content-Disposition": contentDisposition(file.name, file.mime),
-      "Cache-Control": "private, max-age=3600",
-      "X-Content-Type-Options": "nosniff",
-    };
-
-    if (range === null) {
-      headers["Content-Length"] = String(info.size);
-      if (c.req.method === "HEAD") return new Response(null, { status: 200, headers });
-      const stream = createReadStream(filePath);
-      return new Response(Readable.toWeb(stream) as unknown as ReadableStream, { status: 200, headers });
-    }
-
-    headers["Content-Range"] = `bytes ${range.start}-${range.end}/${info.size}`;
-    headers["Content-Length"] = String(range.end - range.start + 1);
-    if (c.req.method === "HEAD") return new Response(null, { status: 206, headers });
-    const stream = createReadStream(filePath, { start: range.start, end: range.end });
-    return new Response(Readable.toWeb(stream) as unknown as ReadableStream, { status: 206, headers });
   });
 };
