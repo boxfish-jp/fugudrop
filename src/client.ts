@@ -1,5 +1,5 @@
 import { MAX_TEXT_CHARS, MAX_TEXT_PREVIEW_BYTES } from "./limits.js";
-import { parseMessage, parseMessageJson, type FileMeta, type Message } from "./protocol.js";
+import { type FileMeta, type Message, parseMessage, parseMessageJson } from "./protocol.js";
 import {
   decodeTextPrefix,
   exceedsTextChars,

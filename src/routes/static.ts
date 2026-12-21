@@ -50,7 +50,5 @@ export const registerStaticRoutes = (app: Hono<AppEnv>): void => {
   app.get("/client.js", (c) => serveFile(c.req.method, CLIENT_JS, "text/javascript; charset=utf-8"));
   app.get("/limits.js", (c) => serveFile(c.req.method, LIMITS_JS, "text/javascript; charset=utf-8"));
   app.get("/protocol.js", (c) => serveFile(c.req.method, PROTOCOL_JS, "text/javascript; charset=utf-8"));
-  app.get("/text_transfer.js", (c) =>
-    serveFile(c.req.method, TEXT_TRANSFER_JS, "text/javascript; charset=utf-8"),
-  );
+  app.get("/text_transfer.js", (c) => serveFile(c.req.method, TEXT_TRANSFER_JS, "text/javascript; charset=utf-8"));
 };

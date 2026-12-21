@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
-import { readConfig, type Config } from "./config.js";
+import { type Config, readConfig } from "./config.js";
 import { S3ObjectStore } from "./object_store.js";
 import { Storage } from "./storage.js";
 

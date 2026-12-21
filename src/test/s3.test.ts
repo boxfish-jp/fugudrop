@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { request as httpRequest, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { onTestFinished, test } from "vitest";
 import type { Config } from "../config.js";
 import type { FileMeta, Message } from "../protocol.js";
-import { startChatServer, type RunningServer } from "../server.js";
+import { type RunningServer, startChatServer } from "../server.js";
 
 import { S3Mock } from "./s3_mock.js";
 

@@ -1,4 +1,4 @@
-import { z, type OpenAPIHono } from "@hono/zod-openapi";
+import { type OpenAPIHono, z } from "@hono/zod-openapi";
 import { streamSSE } from "hono/streaming";
 import type { AppEnv } from "../http/env.js";
 import type { Storage } from "../storage.js";
@@ -8,7 +8,7 @@ const KEEP_ALIVE_MS = 15_000;
 const SSE_HEADERS = {
   "Content-Type": "text/event-stream; charset=utf-8",
   "Cache-Control": "no-cache, no-transform",
-  "Connection": "keep-alive",
+  Connection: "keep-alive",
   "X-Accel-Buffering": "no",
   "X-Content-Type-Options": "nosniff",
 };

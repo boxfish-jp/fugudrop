@@ -1,10 +1,6 @@
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
-export const sendJson = (
-  status: ContentfulStatusCode,
-  body: unknown,
-  headers: Record<string, string> = {},
-): Response =>
+export const sendJson = (status: ContentfulStatusCode, body: unknown, headers: Record<string, string> = {}): Response =>
   new Response(JSON.stringify(body), {
     status,
     headers: {
