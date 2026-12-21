@@ -66,7 +66,13 @@ S3_SECRET_ACCESS_KEY=...
 
 主なオプション: `host`、`port`、`dataDir`（既定 `~/.local/share/share-chat`）、`environmentFile`。
 
-`dataDir` は `systemd.user.tmpfiles` で作られます。`environmentFile` は文字列で渡してください（パスリテラルだと秘密ファイルが Nix store にコピーされます）。ログインしていなくても動かすなら `loginctl enable-linger <user>` を実行してください。ファイアウォールは NixOS 側で `networking.firewall.allowedTCPPorts = [ 8080 ];` のように開けてください。
+`dataDir` は `systemd.user.tmpfiles` で作られます。`environmentFile` は文字列で渡してください（パスリテラルだと秘密ファイルが Nix store にコピーされます）。ログインしていなくても動かすなら `loginctl enable-linger <user>` を実行してください。
+
+ファイアウォールは Home Manager では管理できないため、NixOS 側の設定に書きます。
+
+- `HOST=127.0.0.1`（PC 内だけ）: ポート開放は不要。
+- LAN からスマホで使う（`HOST=0.0.0.0`）: `networking.firewall.allowedTCPPorts = [ 8080 ];`（`port` を変えたならその番号）。
+- Tailscale 経由: `networking.firewall.trustedInterfaces = [ "tailscale0" ];` にするか、同じく 8080 番を開ける。
 
 ## スマホからの使い方
 
