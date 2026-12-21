@@ -6,7 +6,7 @@ export type Config = {
   dataDir: string;
   maxUploadBytes: number;
   retentionDays: number;
-  s3: S3Options | null;
+  s3: S3Options;
 };
 
 const numberFrom = (value: string | undefined, fallback: number): number => {
@@ -45,12 +45,12 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
   const port = numberFrom(env.PORT, 8080);
   if (!Number.isInteger(port) || port > 65_535) throw new Error(`invalid PORT: ${port}`);
   const maxUploadBytes = Math.floor(numberFrom(env.MAX_UPLOAD_MB, 1024) * 1024 * 1024);
-  const bucket = optional(env.S3_BUCKET);
-  if (bucket !== undefined && maxUploadBytes > 5 * 1024 * 1024 * 1024) {
-    throw new Error("MAX_UPLOAD_MB must be 5120 or less in S3 mode");
+  if (maxUploadBytes > 5 * 1024 * 1024 * 1024) {
+    throw new Error("MAX_UPLOAD_MB must be 5120 or less");
   }
-  const credentials =
-    bucket === undefined ? { accessKeyId: undefined, secretAccessKey: undefined } : credentialsFrom(env);
+  const bucket = optional(env.S3_BUCKET);
+  if (bucket === undefined) throw new Error("S3_BUCKET is required");
+  const credentials = credentialsFrom(env);
 
   return {
     port,
@@ -58,16 +58,13 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
     dataDir: env.DATA_DIR ?? "./data",
     maxUploadBytes,
     retentionDays: numberFrom(env.RETENTION_DAYS, 0),
-    s3:
-      bucket === undefined
-        ? null
-        : {
-            endpoint: optional(env.S3_ENDPOINT),
-            region: optional(env.S3_REGION) ?? "us-east-1",
-            bucket,
-            prefix: env.S3_PREFIX ?? "fugudrop/",
-            ...credentials,
-            forcePathStyle: env.S3_FORCE_PATH_STYLE !== "false",
-          },
+    s3: {
+      endpoint: optional(env.S3_ENDPOINT),
+      region: optional(env.S3_REGION) ?? "us-east-1",
+      bucket,
+      prefix: env.S3_PREFIX ?? "fugudrop/",
+      ...credentials,
+      forcePathStyle: env.S3_FORCE_PATH_STYLE !== "false",
+    },
   };
 };
