@@ -31,8 +31,8 @@ in
     };
 
     dataDir = lib.mkOption {
-      type = lib.types.path;
-      default = "/var/lib/share-chat";
+      type = lib.types.str;
+      default = "${config.xdg.dataHome}/share-chat";
       description = "Directory for local data and temporary upload files.";
     };
 
@@ -41,72 +41,43 @@ in
       default = null;
       description = ''
         File with secrets such as S3 credentials.
-        Keep it outside the Nix store (for example /etc/share-chat.env, mode 0600).
-        Pass it as a string so the file is not copied into the Nix store.
+        Pass it as a string so the file is not copied into the Nix store,
+        for example "${config.home.homeDirectory}/.config/share-chat/env" (mode 0600).
       '';
-    };
-
-    user = lib.mkOption {
-      type = lib.types.str;
-      default = "share-chat";
-      description = "User to run the service as.";
-    };
-
-    group = lib.mkOption {
-      type = lib.types.str;
-      default = "share-chat";
-      description = "Group to run the service as.";
-    };
-
-    openFirewall = lib.mkOption {
-      type = lib.types.bool;
-      default = false;
-      description = "Open the configured port in the firewall.";
     };
   };
 
   config = lib.mkIf cfg.enable {
-    users.groups = lib.mkIf (cfg.group == "share-chat") {
-      share-chat = { };
-    };
-    users.users = lib.mkIf (cfg.user == "share-chat") {
-      share-chat = {
-        isSystemUser = true;
-        group = cfg.group;
-        home = cfg.dataDir;
-        createHome = false;
-      };
-    };
-
-    systemd.tmpfiles.rules = [
-      "d ${cfg.dataDir} 0700 ${cfg.user} ${cfg.group} -"
+    systemd.user.tmpfiles.rules = [
+      "d ${cfg.dataDir} 0700 - - -"
     ];
 
-    systemd.services.share-chat = {
-      description = "Share Chat";
-      after = [ "network.target" ];
-      wantedBy = [ "multi-user.target" ];
-
-      environment = {
-        HOST = cfg.host;
-        PORT = toString cfg.port;
-        DATA_DIR = cfg.dataDir;
+    systemd.user.services.share-chat = {
+      Unit = {
+        Description = "Share Chat";
+        After = [ "network.target" ];
       };
 
-      serviceConfig = {
+      Install.WantedBy = [ "default.target" ];
+
+      Service = {
         ExecStart = "${cfg.package}/bin/share-chat";
         WorkingDirectory = cfg.dataDir;
-        User = cfg.user;
-        Group = cfg.group;
+
+        Environment = [
+          "HOST=${cfg.host}"
+          "PORT=${toString cfg.port}"
+          "DATA_DIR=${cfg.dataDir}"
+        ];
+        EnvironmentFile = lib.optional (cfg.environmentFile != null) cfg.environmentFile;
+
         Restart = "on-failure";
         RestartSec = 5;
-        EnvironmentFile = lib.optional (cfg.environmentFile != null) cfg.environmentFile;
 
         NoNewPrivileges = true;
         PrivateTmp = true;
         PrivateDevices = true;
         ProtectSystem = "strict";
-        ProtectHome = true;
         ProtectKernelTunables = true;
         ProtectKernelModules = true;
         ProtectControlGroups = true;
@@ -116,12 +87,9 @@ in
           "AF_INET6"
           "AF_UNIX"
         ];
-        RestrictNamespaces = true;
         RestrictSUIDSGID = true;
         LockPersonality = true;
       };
     };
-
-    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ cfg.port ];
   };
 }
