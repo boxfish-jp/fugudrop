@@ -1,5 +1,14 @@
 export const textByteLength = (text: string): number => new TextEncoder().encode(text).byteLength;
 
+export const exceedsTextChars = (text: string, limit: number): boolean => {
+  let count = 0;
+  for (const _ of text) {
+    count += 1;
+    if (count > limit) return true;
+  }
+  return false;
+};
+
 const PREVIEWABLE_APPLICATION_MIMES = new Set([
   "application/json",
   "application/xml",
