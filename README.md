@@ -28,6 +28,47 @@ node dist/server.js
 
 `http://localhost:8080` を開きます。
 
+## Nix
+
+flake を有効にした Nix 環境なら、依存を揃えたシェルとパッケージを直接使えます。
+
+```bash
+nix develop          # Node.js 22 と curl の入ったシェル
+nix build            # ./result/bin/share-chat
+nix run              # ビルドして起動
+```
+
+NixOS では module を読み込んで systemd サービスとして動かせます。
+
+```nix
+{
+  inputs.share-chat.url = "path:/path/to/share";
+
+  imports = [ inputs.share-chat.nixosModules.default ];
+
+  services.share-chat = {
+    enable = true;
+    openFirewall = true;
+    environmentFile = "/etc/share-chat.env";
+  };
+}
+```
+
+`/etc/share-chat.env`（0600 root）に S3 の設定やパスワードを置きます。
+
+```bash
+S3_ENDPOINT=http://s3.example.internal:7070
+S3_BUCKET=my-bucket
+S3_PREFIX=share-chat/
+S3_ACCESS_KEY_ID=...
+S3_SECRET_ACCESS_KEY=...
+# 必要なら
+# SHARE_PASSWORD=...
+# API_TOKEN=...
+```
+
+主なオプション: `host`、`port`、`dataDir`（既定 `/var/lib/share-chat`）、`environmentFile`、`user`、`group`、`openFirewall`。
+
 ## スマホからの使い方
 
 1. スマホと PC を同じネットワークにつなぎます。
