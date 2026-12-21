@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,16 +8,18 @@ import { PassThrough } from "node:stream";
 import { onTestFinished, test } from "vitest";
 import { readConfig, type Config } from "../config.js";
 import { MAX_JSON_BYTES, MAX_PAGE_BYTES, MAX_TEXT_BYTES } from "../limits.js";
-import { LocalObjectStore } from "../object_store.js";
+import { S3ObjectStore, type S3Options } from "../object_store.js";
 import type { FileMeta, Message } from "../protocol.js";
 import { asMessage } from "../schemas.js";
 import { startChatServer } from "../server.js";
 import { Storage } from "../storage.js";
+import { S3Mock } from "./s3_mock.js";
 
 type TestApp = {
   baseUrl: string;
   dataDir: string;
   storage: Storage;
+  s3: S3Mock;
 };
 
 const baseUrlOf = (server: Server): string => {
@@ -27,45 +28,63 @@ const baseUrlOf = (server: Server): string => {
   return `http://127.0.0.1:${address.port}`;
 };
 
-const testConfig = (dataDir: string, overrides: Partial<Config> = {}): Config => ({
+const s3Options = (endpoint: string): S3Options => ({
+  endpoint,
+  region: "us-east-1",
+  bucket: "test-bucket",
+  prefix: "",
+  accessKeyId: "test",
+  secretAccessKey: "test",
+  forcePathStyle: true,
+});
+
+const testConfig = (dataDir: string, endpoint: string, overrides: Partial<Config> = {}): Config => ({
   port: 0,
   host: "127.0.0.1",
   dataDir,
   maxUploadBytes: 1024 * 1024,
   retentionDays: 0,
-  s3: null,
+  s3: s3Options(endpoint),
   ...overrides,
 });
 
-const createStorage = (dataDir: string): Storage => new Storage(new LocalObjectStore(dataDir), join(dataDir, "tmp"));
-
-const messagesDir = (dataDir: string): string => join(dataDir, "messages");
-
-const writeMessageObject = async (dataDir: string, message: Message): Promise<void> => {
-  await mkdir(messagesDir(dataDir), { recursive: true });
-  await writeFile(
-    join(messagesDir(dataDir), `${String(message.id).padStart(12, "0")}.json`),
-    JSON.stringify(message),
-  );
+const startMock = async (): Promise<S3Mock> => {
+  const s3 = new S3Mock();
+  await s3.start();
+  return s3;
 };
 
-const readMessageObjects = async (dataDir: string): Promise<Message[]> => {
-  const names = await readdir(messagesDir(dataDir)).catch(() => []);
-  const messages = await Promise.all(
-    names.map(async (name) => JSON.parse(await readFile(join(messagesDir(dataDir), name), "utf8")) as Message),
-  );
-  return messages.sort((left, right) => left.id - right.id);
+const createStorage = (s3: S3Mock, dataDir: string): Storage =>
+  new Storage(new S3ObjectStore(s3Options(s3.url)), join(dataDir, "tmp"));
+
+const messageKey = (id: number): string => `messages/${String(id).padStart(12, "0")}.json`;
+
+const putObject = (s3: S3Mock, key: string, body: string | Buffer, lastModified?: Date): void => {
+  s3.objects.set(key, {
+    body: Buffer.from(body),
+    contentType: "application/octet-stream",
+    ...(lastModified === undefined ? {} : { lastModified }),
+  });
 };
 
-const listDir = (path: string): Promise<string[]> => readdir(path).catch(() => []);
+const writeMessageObject = (s3: S3Mock, message: Message): void =>
+  putObject(s3, messageKey(message.id), JSON.stringify(message));
 
-const startAt = async (dataDir: string, overrides: Partial<Config> = {}): Promise<TestApp> => {
-  const running = await startChatServer(testConfig(dataDir, overrides));
+const readMessageObjects = (s3: S3Mock): Message[] =>
+  [...s3.objects.entries()]
+    .filter(([key]) => key.startsWith("messages/"))
+    .map(([, value]) => JSON.parse(value.body.toString("utf8")) as Message)
+    .sort((left, right) => left.id - right.id);
+
+const startAt = async (dataDir: string, overrides: Partial<Config> = {}, mock?: S3Mock): Promise<TestApp> => {
+  const s3 = mock ?? (await startMock());
+  const running = await startChatServer(testConfig(dataDir, s3.url, overrides));
   onTestFinished(async () => {
     await running.close();
+    if (!mock) await s3.stop();
     await rm(dataDir, { recursive: true, force: true });
   });
-  return { baseUrl: baseUrlOf(running.server), dataDir, storage: running.storage };
+  return { baseUrl: baseUrlOf(running.server), dataDir, storage: running.storage, s3 };
 };
 
 const startApp = async (overrides: Partial<Config> = {}): Promise<TestApp> =>
@@ -288,7 +307,7 @@ test("サイズ上限を超えたアップロードは413で残骸を残さな�
   } as RequestInit & { duplex: "half" });
   assert.equal(response.status, 413);
 
-  assert.deepEqual(await listDir(join(app.dataDir, "files")), []);
+  assert.equal(app.s3.keys().some((key) => key.startsWith("files/")), false);
   assert.deepEqual(await readdir(join(app.dataDir, "tmp")), []);
   const listed = await fetch(`${app.baseUrl}/api/messages`);
   const data = (await listed.json()) as { messages: Message[] };
@@ -302,8 +321,8 @@ test("ファイル名にパスやbidi制御文字が含まれてもdata/filesの
   assert.equal(file.name.includes("/"), false);
   assert.equal(file.name.includes("\u202E"), false);
   assert.equal(file.stored.includes("/"), false);
-  assert.equal(existsSync(join(app.dataDir, "files", file.stored)), true);
-  assert.equal(existsSync(join(app.dataDir, "etc")), false);
+  assert.equal(app.s3.objects.has(`files/${file.stored}`), true);
+  assert.equal(app.s3.keys().some((key) => key.includes("etc") || key.includes("..")), false);
 
   const longMessage = await uploadFile(app.baseUrl, `${"😀".repeat(250)}.txt`, Buffer.from("x"), "text/plain");
   const longFile = fileOf(longMessage);
@@ -326,8 +345,9 @@ test("不正なRangeは416を返す", async () => {
 
 test("再起動すると履歴とlastIdを復元する", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
+  const s3 = await startMock();
   try {
-    const config = testConfig(dataDir);
+    const config = testConfig(dataDir, s3.url);
     const first = await startChatServer(config);
     let firstUrl = "";
     let posted: Message;
@@ -357,22 +377,25 @@ test("再起動すると履歴とlastIdを復元する", async () => {
       await second.close();
     }
   } finally {
+    await s3.stop();
     await rm(dataDir, { recursive: true, force: true });
   }
 });
 
 test("壊れたオブジェクトを読み飛ばし重複idは先のオブジェクトを残して昇順に並べる", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
+  const s3 = await startMock();
+  onTestFinished(() => s3.stop());
   const validFirst: Message = { id: 3, ts: Date.now(), kind: "text", text: "first" };
   const validSecond: Message = { id: 1, ts: Date.now(), kind: "text", text: "second" };
   const duplicate: Message = { id: 3, ts: Date.now(), kind: "text", text: "later" };
-  await writeMessageObject(dataDir, validFirst);
-  await writeMessageObject(dataDir, validSecond);
-  await writeFile(join(messagesDir(dataDir), "000000000099.json"), JSON.stringify(duplicate));
-  await writeFile(join(messagesDir(dataDir), "000000000100.json"), "not json");
-  await writeFile(join(messagesDir(dataDir), "000000000101.json"), JSON.stringify({ id: "bad" }));
+  writeMessageObject(s3, validFirst);
+  writeMessageObject(s3, validSecond);
+  putObject(s3, "messages/000000000099.json", JSON.stringify(duplicate));
+  putObject(s3, "messages/000000000100.json", "not json");
+  putObject(s3, "messages/000000000101.json", JSON.stringify({ id: "bad" }));
 
-  const app = await startAt(dataDir);
+  const app = await startAt(dataDir, {}, s3);
   const response = await fetch(`${app.baseUrl}/api/messages`);
   const data = (await response.json()) as { messages: Message[]; lastId: number };
   assert.deepEqual(
@@ -386,10 +409,12 @@ test("壊れたオブジェクトを読み飛ばし重複idは先のオブジェ
 
 test("last-idがメッセージ最大idより大きければ次はその続きから採番する", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
-  await writeMessageObject(dataDir, { id: 4, ts: Date.now(), kind: "text", text: "kept" });
-  await writeFile(join(dataDir, "last-id"), "10\n");
+  const s3 = await startMock();
+  onTestFinished(() => s3.stop());
+  writeMessageObject(s3, { id: 4, ts: Date.now(), kind: "text", text: "kept" });
+  putObject(s3, "last-id", "10\n");
 
-  const app = await startAt(dataDir);
+  const app = await startAt(dataDir, {}, s3);
   const response = await fetch(`${app.baseUrl}/api/messages`);
   const data = (await response.json()) as { messages: Message[]; lastId: number };
   assert.deepEqual(
@@ -402,10 +427,11 @@ test("last-idがメッセージ最大idより大きければ次はその続き�
 
 test("prune後の再起動でもidを再利用しない", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
+  const s3 = await startMock();
   try {
     const old: Message = { id: 7, ts: Date.now() - 10 * 86_400_000, kind: "text", text: "old" };
-    await writeMessageObject(dataDir, old);
-    const config = testConfig(dataDir);
+    writeMessageObject(s3, old);
+    const config = testConfig(dataDir, s3.url);
 
     const first = await startChatServer(config);
     try {
@@ -425,25 +451,26 @@ test("prune後の再起動でもidを再利用しない", async () => {
       await second.close();
     }
   } finally {
+    await s3.stop();
     await rm(dataDir, { recursive: true, force: true });
   }
 });
 
 test("pruneとaddが同時に走っても新着を消さない", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
-  const filesDir = join(dataDir, "files");
-  await mkdir(filesDir, { recursive: true });
+  const s3 = await startMock();
+  onTestFinished(() => s3.stop());
   const stored = randomUUID();
-  await writeFile(join(filesDir, stored), "old");
+  putObject(s3, `files/${stored}`, "old");
   const old: Message = {
     id: 1,
     ts: Date.now() - 10 * 86_400_000,
     kind: "file",
     file: { name: "old.txt", stored, size: 3, mime: "text/plain" },
   };
-  await writeMessageObject(dataDir, old);
+  writeMessageObject(s3, old);
 
-  const app = await startAt(dataDir);
+  const app = await startAt(dataDir, {}, s3);
   const events: string[] = [];
   const unsubscribe = app.storage.subscribe((event) => events.push(event.type));
   const [, added] = await Promise.all([app.storage.prune(1), app.storage.addText("fresh")]);
@@ -454,9 +481,9 @@ test("pruneとaddが同時に走っても新着を消さない", async () => {
     app.storage.getMessagePage().messages.map((message) => message.id),
     [2],
   );
-  assert.equal(existsSync(join(filesDir, stored)), false);
+  assert.equal(s3.objects.has(`files/${stored}`), false);
 
-  const persisted = await readMessageObjects(dataDir);
+  const persisted = readMessageObjects(s3);
   assert.deepEqual(
     persisted.map((message) => message.id),
     [2],
@@ -477,7 +504,7 @@ test("中断したアップロードは一時ファイルを残さない", async
   await waitFor(async () => (await readdir(tempDir)).length > 0);
   request.destroy();
   await waitFor(async () => (await readdir(tempDir)).length === 0);
-  assert.deepEqual(await listDir(join(app.dataDir, "files")), []);
+  assert.equal(app.s3.keys().some((key) => key.startsWith("files/")), false);
 
   const listed = await fetch(`${app.baseUrl}/api/messages`);
   const data = (await listed.json()) as { messages: Message[] };
@@ -496,45 +523,42 @@ test("起動時に残った一時ファイルを削除する", async () => {
 
 test("壊れたメッセージがあると孤児掃除をしない", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
-  const filesDir = join(dataDir, "files");
-  await mkdir(filesDir, { recursive: true });
+  const s3 = await startMock();
+  onTestFinished(() => s3.stop());
   const referenced = randomUUID();
   const orphan = randomUUID();
-  await writeFile(join(filesDir, referenced), "referenced");
-  await writeFile(join(filesDir, orphan), "orphan");
-  const old = new Date(Date.now() - 48 * 3_600_000);
-  await utimes(join(filesDir, orphan), old, old);
-  await mkdir(messagesDir(dataDir), { recursive: true });
-  await writeFile(
-    join(messagesDir(dataDir), "000000000042.json"),
+  putObject(s3, `files/${referenced}`, "referenced");
+  putObject(s3, `files/${orphan}`, "orphan", new Date(Date.now() - 48 * 3_600_000));
+  putObject(
+    s3,
+    "messages/000000000042.json",
     JSON.stringify({ id: 42, ts: Date.now(), kind: "file", file: { stored: referenced } }),
   );
 
-  await startAt(dataDir);
-  assert.equal(existsSync(join(filesDir, referenced)), true);
-  assert.equal(existsSync(join(filesDir, orphan)), true);
+  await startAt(dataDir, {}, s3);
+  assert.equal(s3.objects.has(`files/${referenced}`), true);
+  assert.equal(s3.objects.has(`files/${orphan}`), true);
 });
 
 test("孤児掃除は古い未参照ファイルだけを消す", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
-  const filesDir = join(dataDir, "files");
-  await mkdir(filesDir, { recursive: true });
+  const s3 = await startMock();
+  onTestFinished(() => s3.stop());
   const oldOrphan = randomUUID();
   const newOrphan = randomUUID();
-  await writeFile(join(filesDir, oldOrphan), "old");
-  await writeFile(join(filesDir, newOrphan), "new");
-  const old = new Date(Date.now() - 48 * 3_600_000);
-  await utimes(join(filesDir, oldOrphan), old, old);
+  putObject(s3, `files/${oldOrphan}`, "old", new Date(Date.now() - 48 * 3_600_000));
+  putObject(s3, `files/${newOrphan}`, "new", new Date());
 
-  await startAt(dataDir);
-  assert.equal(existsSync(join(filesDir, oldOrphan)), false);
-  assert.equal(existsSync(join(filesDir, newOrphan)), true);
+  await startAt(dataDir, {}, s3);
+  assert.equal(s3.objects.has(`files/${oldOrphan}`), false);
+  assert.equal(s3.objects.has(`files/${newOrphan}`), true);
 });
 
 test("initを二度呼んでも状態を二重に読み込まない", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
+  const s3 = await startMock();
   try {
-    const storage = createStorage(dataDir);
+    const storage = createStorage(s3, dataDir);
     await storage.init();
     await storage.addText("once");
     await storage.init();
@@ -545,6 +569,7 @@ test("initを二度呼んでも状態を二重に読み込まない", async () =
     assert.equal(storage.getLastId(), 1);
     await storage.close();
   } finally {
+    await s3.stop();
     await rm(dataDir, { recursive: true, force: true });
   }
 });
@@ -557,35 +582,36 @@ test("S3の認証情報はペアで揃っていないと起動エラーになる
   );
   assert.throws(() => readConfig({ S3_BUCKET: "bucket", AWS_ACCESS_KEY_ID: "key" }), /AWS_ACCESS_KEY_ID/);
   assert.equal(
-    readConfig({ S3_BUCKET: "bucket", S3_ACCESS_KEY_ID: "key", S3_SECRET_ACCESS_KEY: "secret" }).s3?.accessKeyId,
+    readConfig({ S3_BUCKET: "bucket", S3_ACCESS_KEY_ID: "key", S3_SECRET_ACCESS_KEY: "secret" }).s3.accessKeyId,
     "key",
   );
   assert.equal(
-    readConfig({ S3_BUCKET: "bucket", AWS_ACCESS_KEY_ID: "key", AWS_SECRET_ACCESS_KEY: "secret" }).s3?.accessKeyId,
+    readConfig({ S3_BUCKET: "bucket", AWS_ACCESS_KEY_ID: "key", AWS_SECRET_ACCESS_KEY: "secret" }).s3.accessKeyId,
     "key",
   );
 });
 
 test("S3_REGIONが空なら既定のリージョンを使う", () => {
-  assert.equal(readConfig({ S3_BUCKET: "bucket", S3_REGION: "" }).s3?.region, "us-east-1");
-  assert.equal(readConfig({ S3_BUCKET: "bucket", S3_REGION: "ap-northeast-1" }).s3?.region, "ap-northeast-1");
+  assert.equal(readConfig({ S3_BUCKET: "bucket", S3_REGION: "" }).s3.region, "us-east-1");
+  assert.equal(readConfig({ S3_BUCKET: "bucket", S3_REGION: "ap-northeast-1" }).s3.region, "ap-northeast-1");
 });
 
-test("S3モードで5GiBを超える上限は起動エラーになる", () => {
+test("5GiBを超える上限は起動エラーになる", () => {
   assert.throws(() => readConfig({ S3_BUCKET: "bucket", MAX_UPLOAD_MB: "5121" }), /5120/);
-  assert.equal(readConfig({ MAX_UPLOAD_MB: "5121" }).maxUploadBytes, 5121 * 1024 * 1024);
+  assert.equal(readConfig({ S3_BUCKET: "bucket", MAX_UPLOAD_MB: "5120" }).maxUploadBytes, 5120 * 1024 * 1024);
+});
+
+test("S3_BUCKETは必須", () => {
+  assert.throws(() => readConfig({}), /S3_BUCKET/);
 });
 
 test("appendに失敗したメッセージはメモリに残らない", async () => {
   const app = await startApp();
   const first = await app.storage.addText("first");
-  const messagesPath = messagesDir(app.dataDir);
-  await chmod(messagesPath, 0o555);
-  try {
-    await assert.rejects(app.storage.addText("fails"));
-  } finally {
-    await chmod(messagesPath, 0o755);
-  }
+  const failedKey = messageKey(first.id + 1);
+  app.s3.failedPuts.add(failedKey);
+  await assert.rejects(app.storage.addText("fails"));
+  app.s3.failedPuts.delete(failedKey);
   assert.deepEqual(
     app.storage.getMessagePage().messages.map((message) => message.id),
     [first.id],
@@ -595,26 +621,24 @@ test("appendに失敗したメッセージはメモリに残らない", async ()
 
 test("addFileに失敗したアップロードは保存ファイルを残さない", async () => {
   const app = await startApp();
-  await app.storage.addText("create the log");
-  const messagesPath = messagesDir(app.dataDir);
-  await chmod(messagesPath, 0o555);
-  try {
-    const response = await fetch(`${app.baseUrl}/api/files?name=orphan.txt`, {
-      method: "PUT",
-      headers: { "Content-Type": "text/plain" },
-      body: "orphan",
-    });
-    assert.equal(response.status, 500);
-  } finally {
-    await chmod(messagesPath, 0o755);
-  }
-  assert.deepEqual(await listDir(join(app.dataDir, "files")), []);
+  const text = await app.storage.addText("create the log");
+  const failedKey = messageKey(text.id + 1);
+  app.s3.failedPuts.add(failedKey);
+  const response = await fetch(`${app.baseUrl}/api/files?name=orphan.txt`, {
+    method: "PUT",
+    headers: { "Content-Type": "text/plain" },
+    body: "orphan",
+  });
+  assert.equal(response.status, 500);
+  app.s3.failedPuts.delete(failedKey);
+  assert.equal(app.s3.keys().some((key) => key.startsWith("files/")), false);
 });
 
 test("closeは進行中のアップロードを待つ", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
+  const s3 = await startMock();
   try {
-    const storage = createStorage(dataDir);
+    const storage = createStorage(s3, dataDir);
     await storage.init();
     const input = new PassThrough();
     const saving = storage.saveUpload(input, "pending.bin", "application/octet-stream", 1024);
@@ -630,6 +654,7 @@ test("closeは進行中のアップロードを待つ", async () => {
     await closing;
     assert.equal(closed, true);
   } finally {
+    await s3.stop();
     await rm(dataDir, { recursive: true, force: true });
   }
 });

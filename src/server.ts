@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import { readConfig, type Config } from "./config.js";
-import { LocalObjectStore, S3ObjectStore } from "./object_store.js";
+import { S3ObjectStore } from "./object_store.js";
 import { Storage } from "./storage.js";
 
 export type RunningServer = {
@@ -18,7 +18,7 @@ export const startChatServer = async (config: Config): Promise<RunningServer> =>
   const logRetentionFailure = (error: unknown): void => {
     process.stderr.write(`fugudrop: retention failed: ${String(error)}\n`);
   };
-  const store = config.s3 ? new S3ObjectStore(config.s3) : new LocalObjectStore(config.dataDir);
+  const store = new S3ObjectStore(config.s3);
   const storage = new Storage(store, join(config.dataDir, "tmp"));
   await storage.init();
   if (config.retentionDays > 0) await storage.prune(config.retentionDays).catch(logRetentionFailure);

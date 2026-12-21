@@ -1,9 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
 import type { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import {
   DeleteObjectCommand,
   GetObjectCommand,
@@ -13,7 +8,7 @@ import {
   S3Client,
   type S3ClientConfig,
 } from "@aws-sdk/client-s3";
-import { parseRange, type ByteRange } from "./http/range.js";
+import type { ByteRange } from "./http/range.js";
 
 export type ListedObject = {
   key: string;
@@ -64,85 +59,6 @@ const isInvalidRange = (error: unknown): boolean => {
   return value.name === "InvalidRange" || value.$metadata?.httpStatusCode === 416;
 };
 
-export class LocalObjectStore implements ObjectStore {
-  private readonly _root: string;
-
-  constructor(root: string) {
-    this._root = resolve(root);
-  }
-
-  private _path(key: string): string {
-    const candidate = resolve(this._root, key);
-    if (candidate !== this._root && !candidate.startsWith(`${this._root}${sep}`)) throw new Error(`invalid key: ${key}`);
-    return candidate;
-  }
-
-  async get(key: string, range?: string): Promise<GetResult | null> {
-    const path = this._path(key);
-    const info = await stat(path).catch(() => null);
-    if (!info?.isFile()) return null;
-    if (range === undefined) return { body: createReadStream(path), totalSize: info.size, range: undefined };
-    const parsed = parseRange(range, info.size);
-    if (parsed === "invalid") throw new InvalidRangeError(info.size);
-    if (parsed === null) return { body: createReadStream(path), totalSize: info.size, range: undefined };
-    return {
-      body: createReadStream(path, { start: parsed.start, end: parsed.end }),
-      totalSize: info.size,
-      range: parsed,
-    };
-  }
-
-  async head(key: string): Promise<HeadResult | null> {
-    const info = await stat(this._path(key)).catch(() => null);
-    return info?.isFile() ? { size: info.size } : null;
-  }
-
-  async put(key: string, body: Readable | Buffer, _options: PutOptions = {}): Promise<void> {
-    const path = this._path(key);
-    await mkdir(dirname(path), { recursive: true });
-    const temporary = `${path}.${randomUUID()}.tmp`;
-    try {
-      if (Buffer.isBuffer(body)) {
-        await writeFile(temporary, body);
-      } else {
-        await pipeline(body, createWriteStream(temporary));
-      }
-      await rename(temporary, path);
-    } catch (error) {
-      await unlink(temporary).catch(() => undefined);
-      throw error;
-    }
-  }
-
-  async delete(key: string): Promise<void> {
-    await unlink(this._path(key)).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-    });
-  }
-
-  async list(prefix: string): Promise<ListedObject[]> {
-    const found: ListedObject[] = [];
-    const walk = async (directory: string): Promise<void> => {
-      const entries = await readdir(directory, { withFileTypes: true }).catch(() => null);
-      if (!entries) return;
-      for (const entry of entries) {
-        const path = join(directory, entry.name);
-        if (entry.isDirectory()) {
-          await walk(path);
-          continue;
-        }
-        const info = await stat(path).catch(() => null);
-        found.push({ key: relative(this._root, path).split(sep).join("/"), lastModified: info?.mtime });
-      }
-    };
-    await walk(this._path(prefix));
-    return found.sort((left, right) => left.key.localeCompare(right.key));
-  }
-
-  close(): Promise<void> {
-    return Promise.resolve();
-  }
-}
 
 export type S3Options = {
   endpoint: string | undefined;
