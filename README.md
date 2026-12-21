@@ -38,23 +38,23 @@ nix build            # ./result/bin/share-chat
 nix run              # ビルドして起動
 ```
 
-Home Manager では module を読み込んで user service として動かせます。
+NixOS では module を読み込んで systemd サービスとして動かせます。
 
 ```nix
 {
   inputs.share-chat.url = "path:/path/to/share";
 
-  imports = [ inputs.share-chat.homeModules.default ];
+  imports = [ inputs.share-chat.nixosModules.default ];
 
   services.share-chat = {
     enable = true;
-    # port = 8080;
-    environmentFile = "${config.home.homeDirectory}/.config/share-chat/env";
+    openFirewall = true;
+    environmentFile = "/etc/share-chat.env";
   };
 }
 ```
 
-`~/.config/share-chat/env`（0600）に S3 の設定を置きます。
+`/etc/share-chat.env`（0600 root）に S3 の設定を置きます。
 
 ```bash
 S3_ENDPOINT=http://s3.example.internal:7070
@@ -64,15 +64,9 @@ S3_ACCESS_KEY_ID=...
 S3_SECRET_ACCESS_KEY=...
 ```
 
-主なオプション: `host`、`port`、`dataDir`（既定 `~/.local/share/share-chat`）、`environmentFile`。
+主なオプション: `host`、`port`、`dataDir`（既定 `/var/lib/share-chat`）、`environmentFile`、`user`、`group`、`openFirewall`。
 
-`dataDir` は `systemd.user.tmpfiles` で作られます。`environmentFile` は文字列で渡してください（パスリテラルだと秘密ファイルが Nix store にコピーされます）。ログインしていなくても動かすなら `loginctl enable-linger <user>` を実行してください。
-
-ファイアウォールは Home Manager では管理できないため、NixOS 側の設定に書きます。
-
-- `HOST=127.0.0.1`（PC 内だけ）: ポート開放は不要。
-- LAN からスマホで使う（`HOST=0.0.0.0`）: `networking.firewall.allowedTCPPorts = [ 8080 ];`（`port` を変えたならその番号）。
-- Tailscale 経由: `networking.firewall.trustedInterfaces = [ "tailscale0" ];` にするか、同じく 8080 番を開ける。
+`environmentFile` は文字列（例 `"/etc/share-chat.env"`）で渡してください。パスリテラルにすると秘密ファイルが Nix store にコピーされます。`dataDir` を `/home` 以下にすると `ProtectHome = true` と衝突するので、既定の `/var/lib/share-chat` のままが無難です。`user` / `group` を既定以外にする場合は、そのユーザー / グループを事前に作成してください。
 
 ## スマホからの使い方
 
