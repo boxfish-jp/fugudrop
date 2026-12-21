@@ -1,10 +1,20 @@
 {
   description = "Share Chat - a one-room, account-free chat for sharing text and files between devices";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    home-manager = {
+      url = "github:nix-community/home-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      home-manager,
+    }:
     let
       systems = [
         "x86_64-linux"
@@ -38,10 +48,38 @@
         }
       );
 
-      nixosModules.default = import ./nix/module.nix;
+      homeModules.default = import ./nix/home-module.nix;
+      homeModules.share-chat = self.homeModules.default;
 
-      checks = forAllSystems (system: {
-        package = self.packages.${system}.default;
-      });
+      checks = forAllSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          home = home-manager.lib.homeManagerConfiguration {
+            inherit pkgs;
+            modules = [
+              self.homeModules.default
+              {
+                home.username = "share-chat-test";
+                home.homeDirectory = "/home/share-chat-test";
+                home.stateVersion = "24.11";
+                services.share-chat.enable = true;
+              }
+            ];
+          };
+          service = home.config.systemd.user.services.share-chat;
+        in
+        {
+          package = self.packages.${system}.default;
+
+          home-module = pkgs.runCommand "share-chat-home-module-check" { } ''
+            echo "ExecStart: ${toString service.Service.ExecStart}"
+            echo "Environment: ${toString service.Service.Environment}"
+            test -n "${toString service.Service.ExecStart}"
+            test -n "${toString service.Service.Environment}"
+            echo ok > $out
+          '';
+        }
+      );
     };
 }
