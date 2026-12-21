@@ -16,7 +16,7 @@
 
 - Node.js 22.12 以上。
 - Linux で動作確認済み。
-- 実行時は `hono`、`@hono/node-server`、`@aws-sdk/client-s3` を使う。ビルドには `typescript` と `@types/node` を使う。
+- 実行時は `hono`、`@hono/node-server`、`@aws-sdk/client-s3`、`zod`、`@hono/zod-openapi`、`@scalar/hono-api-reference` を使う。ビルドには `typescript` と `@types/node` を使う。
 
 ## 起動
 
@@ -27,6 +27,10 @@ node dist/server.js
 ```
 
 `http://localhost:8080` を開きます。
+
+## API ドキュメント
+
+`/docs` に Scalar の API リファレンス、`/openapi.json` に OpenAPI 3.1 の仕様書があります。Scalar は CDN からスクリプトを読むため、オフラインでは表示できません。
 
 ## Nix
 

@@ -1,46 +1,77 @@
-import type { Hono } from "hono";
+import { createRoute, type OpenAPIHono } from "@hono/zod-openapi";
 import { bodyLimit } from "hono/body-limit";
 import type { AppEnv } from "../http/env.js";
-import { readJson } from "../http/request.js";
 import { sendJson } from "../http/response.js";
 import { MAX_JSON_BYTES, MAX_TEXT_BYTES } from "../limits.js";
+import { ErrorSchema, MessagePageSchema, MessageQuerySchema, MessageSchema, TextPostSchema } from "../schemas.js";
 import type { MessageQuery, Storage } from "../storage.js";
 
-export const registerMessageRoutes = (app: Hono<AppEnv>, storage: Storage): void => {
-  app.get("/api/messages", (c) => {
-    const afterRaw = c.req.query("after");
-    const beforeRaw = c.req.query("before");
-    if (afterRaw !== undefined && beforeRaw !== undefined) {
-      return sendJson(400, { error: "after and before are exclusive" });
-    }
-    let after: number | undefined;
-    if (afterRaw !== undefined) {
-      if (!/^\d+$/.test(afterRaw)) return sendJson(400, { error: "invalid after" });
-      after = Number(afterRaw);
-    }
-    let before: number | undefined;
-    if (beforeRaw !== undefined) {
-      if (!/^\d+$/.test(beforeRaw)) return sendJson(400, { error: "invalid before" });
-      before = Number(beforeRaw);
-    }
-    const query: MessageQuery = after !== undefined ? { after } : before !== undefined ? { before } : {};
-    const page = storage.getMessagePage(query);
-    return sendJson(200, { messages: page.messages, lastId: storage.getLastId(), hasMore: page.hasMore });
-  });
+const getRoute = createRoute({
+  method: "get",
+  path: "/api/messages",
+  summary: "Read message history",
+  request: {
+    query: MessageQuerySchema,
+  },
+  responses: {
+    200: {
+      description: "A page of messages",
+      content: { "application/json": { schema: MessagePageSchema } },
+    },
+    400: {
+      description: "Invalid query",
+      content: { "application/json": { schema: ErrorSchema } },
+    },
+  },
+});
 
-  app.post(
+const postRoute = createRoute({
+  method: "post",
+  path: "/api/messages",
+  summary: "Post a text message",
+  request: {
+    body: {
+      content: { "application/json": { schema: TextPostSchema } },
+      required: true,
+    },
+  },
+  responses: {
+    201: {
+      description: "The created message",
+      content: { "application/json": { schema: MessageSchema } },
+    },
+    400: {
+      description: "Invalid body",
+      content: { "application/json": { schema: ErrorSchema } },
+    },
+    413: {
+      description: "Text too large",
+      content: { "application/json": { schema: ErrorSchema } },
+    },
+  },
+});
+
+export const registerMessageRoutes = (app: OpenAPIHono<AppEnv>, storage: Storage): void => {
+  app.use(
     "/api/messages",
     bodyLimit({ maxSize: MAX_JSON_BYTES, onError: () => sendJson(413, { error: "text too large" }) }),
-    async (c) => {
-      const result = await readJson(c.req);
-      if (result.kind === "error") return sendJson(400, { error: "bad request" });
-      if (result.kind === "invalid") return sendJson(400, { error: "invalid json" });
-      const parsed = result.value;
-      if (typeof parsed !== "object" || parsed === null) return sendJson(400, { error: "invalid json" });
-      const text = (parsed as { text?: unknown }).text;
-      if (typeof text !== "string" || text.trim().length === 0) return sendJson(400, { error: "text required" });
-      if (Buffer.byteLength(text, "utf8") > MAX_TEXT_BYTES) return sendJson(413, { error: "text too large" });
-      return sendJson(201, await storage.addText(text));
-    },
   );
+
+  app.openapi(getRoute, (c) => {
+    const query = c.req.valid("query");
+    const parsed: MessageQuery =
+      query.after !== undefined
+        ? { after: Number(query.after) }
+        : query.before !== undefined
+          ? { before: Number(query.before) }
+          : {};
+    const page = storage.getMessagePage(parsed);
+    return c.json({ messages: page.messages, lastId: storage.getLastId(), hasMore: page.hasMore }, 200);
+  });
+
+  app.openapi(postRoute, async (c) => {
+    const { text } = c.req.valid("json");
+    if (Buffer.byteLength(text, "utf8") > MAX_TEXT_BYTES) return c.json({ error: "text too large" }, 413);
+    return c.json(await storage.addText(text), 201);
+  });
 };

@@ -11,6 +11,7 @@ import { readConfig, type Config } from "../config.js";
 import { MAX_JSON_BYTES, MAX_PAGE_BYTES, MAX_TEXT_BYTES } from "../limits.js";
 import { LocalObjectStore } from "../object_store.js";
 import type { FileMeta, Message } from "../protocol.js";
+import { asMessage } from "../schemas.js";
 import { startChatServer } from "../server.js";
 import { Storage } from "../storage.js";
 
@@ -755,4 +756,40 @@ test("client.jsがimportするスクリプトはすべて配信される", async
   };
   await visit("client.js");
   assert.ok(seen.size > 1);
+});
+
+test("OpenAPIの仕様書とAPIリファレンスを配信する", async () => {
+  const app = await startApp();
+  const specResponse = await fetch(`${app.baseUrl}/openapi.json`);
+  assert.equal(specResponse.status, 200);
+  const spec = (await specResponse.json()) as { openapi: string; paths: Record<string, unknown> };
+  assert.equal(spec.openapi, "3.1.0");
+  for (const path of ["/api/messages", "/api/files", "/files/{stored}", "/api/events"]) {
+    assert.ok(spec.paths[path], path);
+  }
+
+  const docsResponse = await fetch(`${app.baseUrl}/docs`);
+  assert.equal(docsResponse.status, 200);
+  assert.match(docsResponse.headers.get("content-type") ?? "", /text\/html/);
+});
+
+test("OpenAPIのMessageスキーマはプロトコルのMessageと一致する", () => {
+  const message: Message = { id: 1, ts: 1, kind: "text", text: "hello" };
+  assert.deepEqual(asMessage(message), message);
+  assert.equal(asMessage({ id: 0, ts: 1, kind: "text", text: "x" }), null);
+  assert.equal(asMessage({ id: 1, ts: 1, kind: "file" }), null);
+});
+
+test("不正なJSONや空のテキストは400になる", async () => {
+  const app = await startApp();
+  const post = (body: string): Promise<Response> =>
+    fetch(`${app.baseUrl}/api/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    });
+
+  assert.equal((await post("{")).status, 400);
+  assert.equal((await post(JSON.stringify({ text: "   " }))).status, 400);
+  assert.equal((await post(JSON.stringify({}))).status, 400);
 });
