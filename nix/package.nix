@@ -13,7 +13,7 @@ buildNpmPackage rec {
 
   nodejs = nodejs_22;
 
-  npmDepsHash = "sha256-AcEW2ODsLfZU5XG1oIcIp0Iq9OW1vD1cEmni15UTlMM=";
+  npmDepsHash = "sha256-zIkqL70ExTfK1RfFHbgVwTfc2Pc2jCho8bNXdgiJ5/0=";
 
   npmBuildScript = "build";
 
