@@ -8,9 +8,9 @@
 
 テキストファイルはチャット内で先頭 100 KiB までプレビューできます。
 
-既定ではパスワードなしで `0.0.0.0` を待ち受けるため、同じネットワークの誰でもアクセスできます。共有 Wi-Fi やインターネットに出す場合は `SHARE_PASSWORD` を設定し、HTTPS 経由で使ってください。HTTPS は経路を暗号化するもので、アクセス制限ではありません。
+このアプリ自体は認証を持ちません。`0.0.0.0` で待ち受けるため、同じネットワークの誰でも読み書きできます。`HOST` を `127.0.0.1` か Tailscale の IP にして、必要ならファイアウォールや VPN で制限してください。インターネットに直接公開しないでください。
 
-このサーバー自身は HTTP のみです。HTTPS は前段のリバースプロキシか VPN で終端してください。cookie に `Secure` を付けるには `TRUST_PROXY=true`（または `1`）が必要です。`Authorization: Bearer` には関係ありません。
+このサーバー自身は HTTP のみです。HTTPS は前段のリバースプロキシか VPN で終端してください。
 
 ## 動作環境
 
@@ -54,7 +54,7 @@ NixOS では module を読み込んで systemd サービスとして動かせま
 }
 ```
 
-`/etc/share-chat.env`（0600 root）に S3 の設定やパスワードを置きます。
+`/etc/share-chat.env`（0600 root）に S3 の設定を置きます。
 
 ```bash
 S3_ENDPOINT=http://s3.example.internal:7070
@@ -62,9 +62,6 @@ S3_BUCKET=my-bucket
 S3_PREFIX=share-chat/
 S3_ACCESS_KEY_ID=...
 S3_SECRET_ACCESS_KEY=...
-# 必要なら
-# SHARE_PASSWORD=...
-# API_TOKEN=...
 ```
 
 主なオプション: `host`、`port`、`dataDir`（既定 `/var/lib/share-chat`）、`environmentFile`、`user`、`group`、`openFirewall`。
@@ -95,11 +92,8 @@ S3_SECRET_ACCESS_KEY=...
 | `PORT` | `8080` | 待ち受けるポート |
 | `HOST` | `0.0.0.0` | 待ち受けるアドレス。スマホから使うなら `0.0.0.0` のままでよい（LAN IP も含まれる）。LAN IP を指定すると `localhost` では繋がらない |
 | `DATA_DIR` | `./data` | ローカルモードの保存先。S3 モードでも一時ファイルに使う。既定値は起動時のカレントディレクトリ基準 |
-| `SHARE_PASSWORD` | なし | 設定すると API とファイルに認証が必要になる |
-| `API_TOKEN` | なし | 設定すると `Authorization: Bearer <token>` でも認証できる。ショートカット用。`SHARE_PASSWORD` の cookie 認証と併用できる |
 | `MAX_UPLOAD_MB` | `1024` | 1 ファイルの上限（MB） |
 | `RETENTION_DAYS` | `0` | 0 より大きい場合に、この日数より古いメッセージとファイルを削除する（0 は無期限、負値・数値以外は起動エラー） |
-| `TRUST_PROXY` | `false` | 単一の信頼できるリバースプロキシ配下で `true`（または `1`）にする。有効なときだけ `X-Forwarded-For` の右端を IP として使い、`X-Forwarded-Proto` を Secure cookie の判定に使う |
 | `S3_ENDPOINT` | なし | S3 互換ストレージのエンドポイント。未指定なら AWS の既定 |
 | `S3_REGION` | `us-east-1` | S3 のリージョン |
 | `S3_BUCKET` | なし | 設定すると S3 モード。未設定ならローカルモード |
@@ -108,14 +102,10 @@ S3_SECRET_ACCESS_KEY=...
 | `S3_SECRET_ACCESS_KEY` | `AWS_SECRET_ACCESS_KEY` | S3 のシークレットキー |
 | `S3_FORCE_PATH_STYLE` | `true` | パススタイルのアドレス指定。`false` で仮想ホスト形式 |
 
-`TRUST_PROXY` は単一の信頼できるリバースプロキシを想定しています。多段プロキシや、不特定のクライアントが `X-Forwarded-*` を付けられる環境では `true` にしないでください。
-
-`API_TOKEN` は追加の認証手段で、単独では認証を有効にしません。認証を有効にするには `SHARE_PASSWORD` を設定してください。iOS ショートカットは cookie を使えないため、`SHARE_PASSWORD` を設定した場合は `API_TOKEN` も必要です。
-
 例:
 
 ```bash
-SHARE_PASSWORD=change-me DATA_DIR="$HOME/share-chat-data" node dist/server.js
+DATA_DIR="$HOME/share-chat-data" node dist/server.js
 # http://localhost:8080
 ```
 

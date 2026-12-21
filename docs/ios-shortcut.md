@@ -5,8 +5,6 @@ iOS の共有シートには PWA を共有先として出せない（Web Share T
 ## 前提
 
 - サーバーの URL: `http://<ホスト>:8080`（信頼できる LAN か VPN の中）
-- 認証を有効にしている場合（`SHARE_PASSWORD`）は `API_TOKEN` も必要。ショートカットは cookie を使えない。
-- `API_TOKEN` は追加の認証手段で、単独では認証を有効にしない。
 - スマホがサーバーに到達できること。
 
 ## ファイルを送るショートカット
@@ -21,7 +19,7 @@ iOS の共有シートには PWA を共有先として出せない（Web Share T
    - 「URL の内容を取得」:
      - URL: `http://<ホスト>:8080/api/files?name=` の末尾に上の名前を結合。
      - メソッド: `PUT`
-     - ヘッダー: `Content-Type` はファイルの MIME（省略可）。`API_TOKEN` を使う場合は `Authorization: Bearer <API_TOKEN>`。
+     - ヘッダー: `Content-Type` はファイルの MIME（省略可）。
      - リクエスト本文: `ファイル`
 6. 「繰り返し」の終わり。
 
@@ -31,13 +29,12 @@ iOS の共有シートには PWA を共有先として出せない（Web Share T
 2. 「URL の内容を取得」を追加:
    - URL: `http://<ホスト>:8080/api/messages`
    - メソッド: `POST`
-   - ヘッダー: `Content-Type: application/json`。認証を有効にしている場合は `Authorization: Bearer <API_TOKEN>`。
+   - ヘッダー: `Content-Type: application/json`。
    - リクエスト本文: JSON。キー `text` に「ショートカットの入力」を入れる。
 
 ## うまくいかないとき
 
 - 201 + JSON が返る: 保存されたメッセージが JSON に入っている。
-- 401: `API_TOKEN`（またはログイン cookie）を確認する。
 - 400: 本文の JSON を確認する（テキストは `text` キー）。
 - 接続できない: サーバーの URL と、スマホからの到達性を確認する。
 

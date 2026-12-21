@@ -40,7 +40,7 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       description = ''
-        File with secrets such as S3 credentials, SHARE_PASSWORD and API_TOKEN.
+        File with secrets such as S3 credentials.
         Keep it outside the Nix store (for example /etc/share-chat.env, mode 0600).
         Pass it as a string so the file is not copied into the Nix store.
       '';

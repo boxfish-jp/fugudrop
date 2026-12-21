@@ -4,11 +4,8 @@ export type Config = {
   port: number;
   host: string;
   dataDir: string;
-  sharePassword: string | null;
-  apiToken: string | null;
   maxUploadBytes: number;
   retentionDays: number;
-  trustProxy: boolean;
   s3: S3Options | null;
 };
 
@@ -47,7 +44,6 @@ const credentialsFrom = (env: NodeJS.ProcessEnv): { accessKeyId: string | undefi
 export const readConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
   const port = numberFrom(env.PORT, 8080);
   if (!Number.isInteger(port) || port > 65_535) throw new Error(`invalid PORT: ${port}`);
-  const password = env.SHARE_PASSWORD ?? "";
   const maxUploadBytes = Math.floor(numberFrom(env.MAX_UPLOAD_MB, 1024) * 1024 * 1024);
   const bucket = optional(env.S3_BUCKET);
   if (bucket !== undefined && maxUploadBytes > 5 * 1024 * 1024 * 1024) {
@@ -60,11 +56,8 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
     port,
     host: env.HOST ?? "0.0.0.0",
     dataDir: env.DATA_DIR ?? "./data",
-    sharePassword: password.length > 0 ? password : null,
-    apiToken: optional(env.API_TOKEN) ?? null,
     maxUploadBytes,
     retentionDays: numberFrom(env.RETENTION_DAYS, 0),
-    trustProxy: env.TRUST_PROXY === "true" || env.TRUST_PROXY === "1",
     s3:
       bucket === undefined
         ? null
