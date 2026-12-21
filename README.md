@@ -1,22 +1,14 @@
-# Fugudrop
+# fugudrop
 
-スマホと Linux PC の間で、テキストとファイルをやり取りするための 1 ルーム共有チャットです。アカウントは不要で、サーバーに履歴を保存します。
+S3ストレージのフロントエンドアプリ。
+チャットUIもしくはRest API経由でファイルやテキスト、メッセージを投稿閲覧できます。
 
-テキストは 400 文字までチャットに直接送れます。それを超えると自動で `.txt` ファイルとして送られます。
-
-サーバー側のテキスト上限は 2 MiB です。それ以上の内容はファイルとして添付してください。
-
-テキストファイルはチャット内で先頭 100 KiB までプレビューできます。
-
-このアプリ自体は認証を持ちません。`0.0.0.0` で待ち受けるため、同じネットワークの誰でも読み書きできます。`HOST` を `127.0.0.1` か Tailscale の IP にして、必要ならファイアウォールや VPN で制限してください。インターネットに直接公開しないでください。
-
-このサーバー自身は HTTP のみです。HTTPS は前段のリバースプロキシか VPN で終端してください。
+![WebUI](page.png)
 
 ## 動作環境
 
 - Node.js 22.12 以上。
-- Linux で動作確認済み。
-- 実行時は `hono`、`@hono/node-server`、`@aws-sdk/client-s3`、`zod`、`@hono/zod-openapi`、`@scalar/hono-api-reference` を使う。ビルドには `typescript` と `@types/node` を使う。
+- Nixがあれば望ましい
 
 ## 起動
 
@@ -26,7 +18,16 @@ npm run build
 node dist/server.js
 ```
 
-`http://localhost:8080` を開きます。
+Nixの場合
+```
+nix run github:boxfish-jp/fugudrop
+```
+
+どちらも環境変数の設定が必要です。
+詳細は環境変数の欄を見てください。
+
+`http://localhost:8080` でWebビュワーが開けます。
+
 
 ## API ドキュメント
 
@@ -46,7 +47,7 @@ NixOS では module を読み込んで systemd サービスとして動かせま
 
 ```nix
 {
-  inputs.fugudrop.url = "path:/path/to/share";
+  inputs.fugudrop.url = "github:boxfish-jp/fugudrop";
 
   imports = [ inputs.fugudrop.nixosModules.default ];
 
@@ -72,23 +73,6 @@ S3_SECRET_ACCESS_KEY=...
 
 `environmentFile` は文字列（例 `"/etc/fugudrop.env"`）で渡してください。パスリテラルにすると秘密ファイルが Nix store にコピーされます。`dataDir` を `/home` 以下にすると `ProtectHome = true` と衝突するので、既定の `/var/lib/fugudrop` のままが無難です。`user` / `group` を既定以外にする場合は、そのユーザー / グループを事前に作成してください。
 
-## スマホからの使い方
-
-1. スマホと PC を同じネットワークにつなぎます。
-2. PC の IP アドレスを確認します。
-
-   ```bash
-   hostname -I
-   # 192.168.1.23
-   ```
-
-3. 信頼できる LAN では、スマホのブラウザで `http://<PCのIPアドレス>:8080` を開きます。
-4. ブラウザのメニューから「ホーム画面に追加」すると、アプリのように起動できます。
-
-つながらない場合は、PC のファイアウォールで 8080 番ポートが許可されているか確認してください。
-
-外出先から使う場合は、Tailscale などの VPN か、HTTPS を終端するリバースプロキシの内側に置いてください。
-
 ## 環境変数
 
 | 変数 | 既定値 | 説明 |
@@ -110,7 +94,8 @@ S3_SECRET_ACCESS_KEY=...
 
 ## S3 ストレージ
 
-S3 互換ストレージは必須です。メッセージ履歴・最後に発行したメッセージ ID・アップロードファイルはすべて S3 に保存します。`S3_BUCKET` が未設定なら起動時にエラーになります。
+S3 互換ストレージが必須になっています。
+メッセージ履歴・最後に発行したメッセージ ID・アップロードファイルはすべて S3 に保存します。`S3_BUCKET` が未設定なら起動時にエラーになります。
 
 `DATA_DIR` はアップロード中の一時ファイルに使います。常時保存するデータは S3 側だけです。アップロード中は最大 1 ファイル分（`MAX_UPLOAD_MB`）の空き容量が `DATA_DIR` に必要です。
 
@@ -131,24 +116,10 @@ S3_SECRET_ACCESS_KEY=... \
 node dist/server.js
 ```
 
-`.env` は自動では読まれません。dotenv 形式で置いた場合は `node --env-file=.env dist/server.js` で起動します（`npm run start:env` も同じ）。
-
-- Tailscale 経由で別ホストの S3 を使う場合は、そのホスト名を `S3_ENDPOINT` にする。同じホストなら `http://127.0.0.1:7070`。
-- 認証情報は環境変数か、実行環境の IAM ロール（EC2 など）や AWS の既定認証情報チェーンで渡す。リポジトリや `.env` をコミットしない。
-- パススタイルが既定（`S3_FORCE_PATH_STYLE=true`）。MinIO などではこのままで動く。
-- `S3_PREFIX` はこのアプリ専用にする（起動時の孤児掃除が配下の未参照オブジェクトを削除する）。
-- `.env.example` に設定例がある。
+`.env` は自動では読まれません。dotenv 形式で置いた場合は `node --env-file=.env dist/server.js` で起動します。
 
 ## 保存先
 
 - `S3_PREFIX/messages/<12桁ゼロ埋めid>.json`、`S3_PREFIX/last-id`、`S3_PREFIX/files/<uuid>`。
 - アップロード中の一時ファイルは `DATA_DIR/tmp` に置き、完了・失敗・中断時に消す。
 - `last-id` は最後に発行したメッセージ ID を記録し、削除後も ID を再利用しないために使う。
-
-必要なデータは、バケットの `S3_PREFIX` をバックアップしてください。
-
-複数インスタンスで同じ `DATA_DIR` や `S3_PREFIX` を共有しないでください。
-
-## ショートカット
-
-iOS の共有シートから送る手順は [docs/ios-shortcut.md](docs/ios-shortcut.md) に書いています。
