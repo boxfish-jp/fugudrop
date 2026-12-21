@@ -1,5 +1,5 @@
 import { Readable } from "node:stream";
-import { z, type OpenAPIHono } from "@hono/zod-openapi";
+import { type OpenAPIHono, z } from "@hono/zod-openapi";
 import type { Config } from "../config.js";
 import type { AppEnv } from "../http/env.js";
 import { parseRange } from "../http/range.js";
@@ -7,7 +7,7 @@ import { sendJson, sendText } from "../http/response.js";
 import { InvalidRangeError } from "../object_store.js";
 import type { FileMeta, Message } from "../protocol.js";
 import { ErrorSchema, MessageSchema } from "../schemas.js";
-import { Storage, UploadTooLargeError } from "../storage.js";
+import { type Storage, UploadTooLargeError } from "../storage.js";
 
 const INLINE_MIMES = new Set([
   "image/jpeg",

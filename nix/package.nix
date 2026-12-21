@@ -3,6 +3,8 @@
   buildNpmPackage,
   nodejs_22,
   makeWrapper,
+  fetchNpmDeps,
+  npmDeps ? import ./deps.nix { inherit fetchNpmDeps; },
 }:
 
 buildNpmPackage rec {
@@ -13,7 +15,7 @@ buildNpmPackage rec {
 
   nodejs = nodejs_22;
 
-  npmDepsHash = "sha256-EPj4JywntOE5uwdrm7WsfK72IupLpVwRJ8BNtRH/7WM=";
+  inherit npmDeps;
 
   npmBuildScript = "build";
 

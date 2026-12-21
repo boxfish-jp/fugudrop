@@ -28,9 +28,7 @@ export const FileMessageSchema = z
   })
   .openapi("FileMessage");
 
-export const MessageSchema = z
-  .discriminatedUnion("kind", [TextMessageSchema, FileMessageSchema])
-  .openapi("Message");
+export const MessageSchema = z.discriminatedUnion("kind", [TextMessageSchema, FileMessageSchema]).openapi("Message");
 
 export const MessagePageSchema = z
   .object({
@@ -50,8 +48,16 @@ export const TextPostSchema = z
 
 export const MessageQuerySchema = z
   .object({
-    after: z.string().regex(/^\d+$/).optional().openapi({ param: { name: "after", in: "query" }, example: "10" }),
-    before: z.string().regex(/^\d+$/).optional().openapi({ param: { name: "before", in: "query" }, example: "20" }),
+    after: z
+      .string()
+      .regex(/^\d+$/)
+      .optional()
+      .openapi({ param: { name: "after", in: "query" }, example: "10" }),
+    before: z
+      .string()
+      .regex(/^\d+$/)
+      .optional()
+      .openapi({ param: { name: "before", in: "query" }, example: "20" }),
   })
   .refine((query) => query.after === undefined || query.before === undefined, {
     message: "after and before are exclusive",

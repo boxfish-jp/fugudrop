@@ -5,13 +5,16 @@ import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { MAX_PAGE_BYTES } from "./limits.js";
 import type { GetResult, HeadResult, ObjectStore } from "./object_store.js";
-import { parseMessageJson, type FileMeta, type Message } from "./protocol.js";
+import { type FileMeta, type Message, parseMessageJson } from "./protocol.js";
 
 type NewMessage = { kind: "text"; text: string } | { kind: "file"; file: FileMeta };
 
 export type StorageEvent = { type: "message"; message: Message } | { type: "refresh" };
 
-export type MessageQuery = {} | { after: number } | { before: number };
+export type MessageQuery =
+  | { after?: never; before?: never }
+  | { after: number; before?: never }
+  | { after?: never; before: number };
 
 export type MessagePage = {
   messages: Message[];
@@ -27,6 +30,7 @@ export class UploadTooLargeError extends Error {
 
 const PAGE_SIZE = 100;
 const STORED_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ファイル名から制御文字と双方向制御文字を除去する
 const UNSAFE_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const MESSAGE_PREFIX = "messages/";
 const FILE_PREFIX = "files/";
@@ -143,12 +147,11 @@ export class Storage {
   }
 
   getMessagePage(query: MessageQuery = {}): MessagePage {
-    if ("after" in query) {
+    if (query.after !== undefined) {
       return { messages: this._messages.filter((message) => message.id > query.after), hasMore: false };
     }
     const before = "before" in query ? query.before : undefined;
-    const filtered =
-      before === undefined ? this._messages : this._messages.filter((message) => message.id < before);
+    const filtered = before === undefined ? this._messages : this._messages.filter((message) => message.id < before);
     let start = filtered.length;
     let bytes = 0;
     while (start > 0 && filtered.length - start < PAGE_SIZE) {

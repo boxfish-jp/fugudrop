@@ -9,6 +9,11 @@
   },
   "scripts": {
     "build": "tsc",
+    "lint": "biome lint .",
+    "lint:fix": "biome lint --write .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "check": "biome check .",
     "test": "npm run build && vitest run",
     "test:watch": "vitest",
     "start": "node dist/server.js",

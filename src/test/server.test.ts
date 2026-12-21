@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { onTestFinished, test } from "vitest";
-import { readConfig, type Config } from "../config.js";
+import { type Config, readConfig } from "../config.js";
 import { MAX_JSON_BYTES, MAX_PAGE_BYTES, MAX_TEXT_BYTES } from "../limits.js";
 import { S3ObjectStore, type S3Options } from "../object_store.js";
 import type { FileMeta, Message } from "../protocol.js";
@@ -203,11 +203,11 @@ test("JSONエスケープで膨らむ制御文字でもテキスト上限内な�
 
 test("2MiBの境界をまたぐマルチバイト文字は413になる", async () => {
   const app = await startApp();
-  const fits = "a".repeat(MAX_TEXT_BYTES - 3) + "あ";
+  const fits = `${"a".repeat(MAX_TEXT_BYTES - 3)}あ`;
   assert.equal(Buffer.byteLength(fits, "utf8"), MAX_TEXT_BYTES);
   await postText(app.baseUrl, fits);
 
-  const over = "a".repeat(MAX_TEXT_BYTES - 1) + "あ";
+  const over = `${"a".repeat(MAX_TEXT_BYTES - 1)}あ`;
   const response = await fetch(`${app.baseUrl}/api/messages`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -307,7 +307,10 @@ test("サイズ上限を超えたアップロードは413で残骸を残さな�
   } as RequestInit & { duplex: "half" });
   assert.equal(response.status, 413);
 
-  assert.equal(app.s3.keys().some((key) => key.startsWith("files/")), false);
+  assert.equal(
+    app.s3.keys().some((key) => key.startsWith("files/")),
+    false,
+  );
   assert.deepEqual(await readdir(join(app.dataDir, "tmp")), []);
   const listed = await fetch(`${app.baseUrl}/api/messages`);
   const data = (await listed.json()) as { messages: Message[] };
@@ -322,7 +325,10 @@ test("ファイル名にパスやbidi制御文字が含まれてもdata/filesの
   assert.equal(file.name.includes("\u202E"), false);
   assert.equal(file.stored.includes("/"), false);
   assert.equal(app.s3.objects.has(`files/${file.stored}`), true);
-  assert.equal(app.s3.keys().some((key) => key.includes("etc") || key.includes("..")), false);
+  assert.equal(
+    app.s3.keys().some((key) => key.includes("etc") || key.includes("..")),
+    false,
+  );
 
   const longMessage = await uploadFile(app.baseUrl, `${"😀".repeat(250)}.txt`, Buffer.from("x"), "text/plain");
   const longFile = fileOf(longMessage);
@@ -504,7 +510,10 @@ test("中断したアップロードは一時ファイルを残さない", async
   await waitFor(async () => (await readdir(tempDir)).length > 0);
   request.destroy();
   await waitFor(async () => (await readdir(tempDir)).length === 0);
-  assert.equal(app.s3.keys().some((key) => key.startsWith("files/")), false);
+  assert.equal(
+    app.s3.keys().some((key) => key.startsWith("files/")),
+    false,
+  );
 
   const listed = await fetch(`${app.baseUrl}/api/messages`);
   const data = (await listed.json()) as { messages: Message[] };
@@ -631,7 +640,10 @@ test("addFileに失敗したアップロードは保存ファイルを残さな�
   });
   assert.equal(response.status, 500);
   app.s3.failedPuts.delete(failedKey);
-  assert.equal(app.s3.keys().some((key) => key.startsWith("files/")), false);
+  assert.equal(
+    app.s3.keys().some((key) => key.startsWith("files/")),
+    false,
+  );
 });
 
 test("closeは進行中のアップロードを待つ", async () => {
@@ -725,10 +737,7 @@ test("ページはバイト予算を超えずhasMoreで残りを示す", async (
     const data = (await response.json()) as { messages: Message[]; hasMore: boolean };
     pages += 1;
     total += data.messages.length;
-    const bytes = data.messages.reduce(
-      (sum, message) => sum + Buffer.byteLength(JSON.stringify(message), "utf8"),
-      0,
-    );
+    const bytes = data.messages.reduce((sum, message) => sum + Buffer.byteLength(JSON.stringify(message), "utf8"), 0);
     assert.ok(data.messages.length >= 1);
     assert.ok(bytes <= MAX_PAGE_BYTES || data.messages.length === 1);
     if (!data.hasMore) break;

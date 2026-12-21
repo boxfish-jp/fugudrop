@@ -16,10 +16,10 @@
   <body>
     <header class="header">
       <h1>Fugudrop</h1>
-      <span id="status" class="status" title="切断" aria-label="接続状態"></span>
+      <span id="status" class="status" title="切断" role="status" aria-label="接続状態"></span>
     </header>
 
-    <button id="load-older" class="load-older" hidden>以前のメッセージ</button>
+    <button type="button" id="load-older" class="load-older" hidden>以前のメッセージ</button>
 
     <main id="messages" class="messages" aria-live="polite"></main>
 

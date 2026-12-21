@@ -19,7 +19,9 @@ const numberFrom = (value: string | undefined, fallback: number): number => {
 const optional = (value: string | undefined): string | undefined =>
   value === undefined || value.length === 0 ? undefined : value;
 
-const credentialsFrom = (env: NodeJS.ProcessEnv): { accessKeyId: string | undefined; secretAccessKey: string | undefined } => {
+const credentialsFrom = (
+  env: NodeJS.ProcessEnv,
+): { accessKeyId: string | undefined; secretAccessKey: string | undefined } => {
   const s3Key = optional(env.S3_ACCESS_KEY_ID);
   const s3Secret = optional(env.S3_SECRET_ACCESS_KEY);
   if (s3Key !== undefined || s3Secret !== undefined) {

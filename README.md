@@ -38,10 +38,12 @@ nix run github:boxfish-jp/fugudrop
 flake を有効にした Nix 環境なら、依存を揃えたシェルとパッケージを直接使えます。
 
 ```bash
-nix develop          # Node.js 22 と curl の入ったシェル
+nix develop          # Node.js 22・curl・Biome の入ったシェル
 nix build            # ./result/bin/fugudrop
 nix run              # ビルドして起動
 ```
+
+`nix flake check` で lint・format・テストをまとめて検査できます。
 
 NixOS では module を読み込んで systemd サービスとして動かせます。
 

@@ -59,7 +59,6 @@ const isInvalidRange = (error: unknown): boolean => {
   return value.name === "InvalidRange" || value.$metadata?.httpStatusCode === 416;
 };
 
-
 export type S3Options = {
   endpoint: string | undefined;
   region: string;

@@ -22,11 +22,9 @@ export type FileMessage = MessageBase & {
 
 export type Message = TextMessage | FileMessage;
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null;
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
-const isFiniteNumber = (value: unknown): value is number =>
-  typeof value === "number" && Number.isFinite(value);
+const isFiniteNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
 const isFileMeta = (value: unknown): value is FileMeta => {
   if (!isRecord(value)) return false;
