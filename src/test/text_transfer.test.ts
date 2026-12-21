@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decodeTextPrefix, foldTextLines, isPreviewableText, pastedFileName, textByteLength } from "../text_transfer.js";
+import {
+  decodeTextPrefix,
+  exceedsTextChars,
+  foldTextLines,
+  isPreviewableText,
+  pastedFileName,
+  textByteLength,
+} from "../text_transfer.js";
 
 const numberedLines = (count: number): string =>
   Array.from({ length: count }, (_, index) => `line ${index + 1}`).join("\n");
@@ -10,6 +17,19 @@ test("textByteLengthはUTF-8のバイト長を返す", () => {
   assert.equal(textByteLength("abc"), 3);
   assert.equal(textByteLength("あ"), 3);
   assert.equal(textByteLength("あa"), 4);
+});
+
+test("exceedsTextCharsは上限以下ならfalseを返す", () => {
+  assert.equal(exceedsTextChars("", 400), false);
+  assert.equal(exceedsTextChars("a".repeat(400), 400), false);
+  assert.equal(exceedsTextChars("あ".repeat(400), 400), false);
+  assert.equal(exceedsTextChars("😀".repeat(400), 400), false);
+});
+
+test("exceedsTextCharsはコードポイント数が上限を超えるとtrueを返す", () => {
+  assert.equal(exceedsTextChars("a".repeat(401), 400), true);
+  assert.equal(exceedsTextChars("あ".repeat(401), 400), true);
+  assert.equal(exceedsTextChars("😀".repeat(401), 400), true);
 });
 
 test("pastedFileNameはローカル時刻からミリ秒付きのtxt名を作る", () => {

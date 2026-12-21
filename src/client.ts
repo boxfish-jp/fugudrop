@@ -1,12 +1,12 @@
-import { MAX_TEXT_BYTES, MAX_TEXT_PREVIEW_BYTES } from "./limits.js";
+import { MAX_TEXT_CHARS, MAX_TEXT_PREVIEW_BYTES } from "./limits.js";
 import { parseMessage, parseMessageJson, type FileMeta, type Message } from "./protocol.js";
 import {
   decodeTextPrefix,
+  exceedsTextChars,
   foldTextLines,
   isPreviewableText,
   pastedFileName,
   readTextPrefix,
-  textByteLength,
   TextPrefixError,
 } from "./text_transfer.js";
 
@@ -407,7 +407,7 @@ const sendText = async (): Promise<void> => {
   if (sendButton.disabled) return;
   const text = textInput.value;
   if (text.trim().length === 0) return;
-  if (textByteLength(text) > MAX_TEXT_BYTES) {
+  if (exceedsTextChars(text, MAX_TEXT_CHARS)) {
     await uploadPastedText(text);
     return;
   }
