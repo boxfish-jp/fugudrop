@@ -2,6 +2,7 @@ import { MAX_TEXT_BYTES, MAX_TEXT_PREVIEW_BYTES } from "./limits.js";
 import { parseMessage, parseMessageJson, type FileMeta, type Message } from "./protocol.js";
 import {
   decodeTextPrefix,
+  foldTextLines,
   isPreviewableText,
   pastedFileName,
   readTextPrefix,
@@ -9,6 +10,7 @@ import {
   TextPrefixError,
 } from "./text_transfer.js";
 
+const COLLAPSED_LINES = 30;
 const SAFE_IMAGE = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]);
 const SAFE_VIDEO = new Set(["video/mp4", "video/webm", "video/ogg"]);
 const SAFE_AUDIO = new Set(["audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/mp4"]);
@@ -176,10 +178,25 @@ const renderMessage = (message: Message): HTMLElement => {
   const content = document.createElement("div");
   content.className = "content";
   if (message.kind === "text") {
+    const folded = foldTextLines(message.text, COLLAPSED_LINES);
     const text = document.createElement("div");
     text.className = "text";
-    text.textContent = message.text;
+    text.textContent = folded?.head ?? message.text;
     content.append(text);
+    if (folded) {
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "text-toggle";
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.textContent = `もっと見る（残り ${folded.hiddenLines} 行）`;
+      toggle.addEventListener("click", () => {
+        const expanded = toggle.getAttribute("aria-expanded") === "true";
+        text.textContent = expanded ? folded.head : message.text;
+        toggle.setAttribute("aria-expanded", String(!expanded));
+        toggle.textContent = expanded ? `もっと見る（残り ${folded.hiddenLines} 行）` : "折りたたむ";
+      });
+      content.append(toggle);
+    }
   } else {
     content.append(renderFile(message.file));
   }

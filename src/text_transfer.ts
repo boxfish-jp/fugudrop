@@ -17,6 +17,22 @@ export const isPreviewableText = (mime: string): boolean =>
 export const decodeTextPrefix = (bytes: Uint8Array, maxBytes: number): string =>
   new TextDecoder("utf-8").decode(bytes.subarray(0, maxBytes), { stream: true });
 
+export type FoldedText = {
+  head: string;
+  hiddenLines: number;
+};
+
+export const foldTextLines = (text: string, maxLines: number): FoldedText | null => {
+  if (maxLines <= 0) return null;
+  const lines = text.split("\n");
+  const lineCount = lines.length - (text.endsWith("\n") ? 1 : 0);
+  if (lineCount <= maxLines) return null;
+  return {
+    head: lines.slice(0, maxLines).join("\n").replace(/\r$/, ""),
+    hiddenLines: lineCount - maxLines,
+  };
+};
+
 export class TextPrefixError extends Error {
   readonly status: number;
 
