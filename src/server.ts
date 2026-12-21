@@ -16,7 +16,7 @@ export type RunningServer = {
 
 export const startChatServer = async (config: Config): Promise<RunningServer> => {
   const logRetentionFailure = (error: unknown): void => {
-    process.stderr.write(`share-chat: retention failed: ${String(error)}\n`);
+    process.stderr.write(`fugudrop: retention failed: ${String(error)}\n`);
   };
   const store = config.s3 ? new S3ObjectStore(config.s3) : new LocalObjectStore(config.dataDir);
   const storage = new Storage(store, join(config.dataDir, "tmp"));
@@ -51,7 +51,7 @@ const isMain = process.argv[1] !== undefined && resolve(process.argv[1]) === fil
 if (isMain) {
   const config = readConfig();
   const running = await startChatServer(config);
-  process.stdout.write(`share-chat listening on http://${config.host}:${config.port}\n`);
+  process.stdout.write(`fugudrop listening on http://${config.host}:${config.port}\n`);
   const shutdown = (): void => {
     running.close().then(
       () => process.exit(0),

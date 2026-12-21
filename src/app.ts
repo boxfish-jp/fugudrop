@@ -22,7 +22,7 @@ export const createApp = ({ config, storage }: AppDependencies): Hono<AppEnv> =>
 
   app.notFound(() => sendText(404, "not found"));
   app.onError((error) => {
-    process.stderr.write(`share-chat: request failed: ${String(error)}\n`);
+    process.stderr.write(`fugudrop: request failed: ${String(error)}\n`);
     return sendJson(500, { error: "internal error" });
   });
 

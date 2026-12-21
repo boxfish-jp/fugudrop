@@ -6,16 +6,16 @@
 }:
 
 let
-  cfg = config.services.share-chat;
+  cfg = config.services.fugudrop;
 in
 {
-  options.services.share-chat = {
-    enable = lib.mkEnableOption "Share Chat";
+  options.services.fugudrop = {
+    enable = lib.mkEnableOption "Fugudrop";
 
     package = lib.mkOption {
       type = lib.types.package;
       default = pkgs.callPackage ./package.nix { };
-      description = "Share Chat package to use.";
+      description = "Fugudrop package to use.";
     };
 
     host = lib.mkOption {
@@ -32,7 +32,7 @@ in
 
     dataDir = lib.mkOption {
       type = lib.types.path;
-      default = "/var/lib/share-chat";
+      default = "/var/lib/fugudrop";
       description = "Directory for local data and temporary upload files.";
     };
 
@@ -41,20 +41,20 @@ in
       default = null;
       description = ''
         File with secrets such as S3 credentials.
-        Keep it outside the Nix store (for example /etc/share-chat.env, mode 0600).
+        Keep it outside the Nix store (for example /etc/fugudrop.env, mode 0600).
         Pass it as a string so the file is not copied into the Nix store.
       '';
     };
 
     user = lib.mkOption {
       type = lib.types.str;
-      default = "share-chat";
+      default = "fugudrop";
       description = "User to run the service as.";
     };
 
     group = lib.mkOption {
       type = lib.types.str;
-      default = "share-chat";
+      default = "fugudrop";
       description = "Group to run the service as.";
     };
 
@@ -66,11 +66,11 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    users.groups = lib.mkIf (cfg.group == "share-chat") {
-      share-chat = { };
+    users.groups = lib.mkIf (cfg.group == "fugudrop") {
+      fugudrop = { };
     };
-    users.users = lib.mkIf (cfg.user == "share-chat") {
-      share-chat = {
+    users.users = lib.mkIf (cfg.user == "fugudrop") {
+      fugudrop = {
         isSystemUser = true;
         group = cfg.group;
         home = cfg.dataDir;
@@ -82,8 +82,8 @@ in
       "d ${cfg.dataDir} 0700 ${cfg.user} ${cfg.group} -"
     ];
 
-    systemd.services.share-chat = {
-      description = "Share Chat";
+    systemd.services.fugudrop = {
+      description = "Fugudrop";
       after = [ "network.target" ];
       wantedBy = [ "multi-user.target" ];
 
@@ -94,7 +94,7 @@ in
       };
 
       serviceConfig = {
-        ExecStart = "${cfg.package}/bin/share-chat";
+        ExecStart = "${cfg.package}/bin/fugudrop";
         WorkingDirectory = cfg.dataDir;
         User = cfg.user;
         Group = cfg.group;

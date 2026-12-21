@@ -238,7 +238,7 @@ const configFor = (dataDir: string, mock: S3Mock, overrides: Partial<Config> = {
     endpoint: mock.url,
     region: "us-east-1",
     bucket: "test-bucket",
-    prefix: "share-chat/",
+    prefix: "fugudrop/",
     accessKeyId: "test",
     secretAccessKey: "test",
     forcePathStyle: true,
@@ -286,7 +286,7 @@ const waitFor = async (check: () => Promise<boolean>, timeoutMs = 3000): Promise
 test("テキストをS3に保存してGETで取得できる", async () => {
   const mock = new S3Mock();
   await mock.start();
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-s3-"));
   const running = await startWithMock(dataDir, mock);
   onTestFinished(async () => {
     await running.close();
@@ -296,8 +296,8 @@ test("テキストをS3に保存してGETで取得できる", async () => {
 
   const posted = await postText(baseUrlOf(running.server), "hello");
   assert.equal(posted.id, 1);
-  assert.equal(mock.keys().includes("share-chat/messages/000000000001.json"), true);
-  assert.equal(mock.objects.get("share-chat/last-id")?.body.toString(), "1\n");
+  assert.equal(mock.keys().includes("fugudrop/messages/000000000001.json"), true);
+  assert.equal(mock.objects.get("fugudrop/last-id")?.body.toString(), "1\n");
 
   const response = await fetch(`${baseUrlOf(running.server)}/api/messages`);
   const data = (await response.json()) as { messages: Message[]; lastId: number };
@@ -308,7 +308,7 @@ test("テキストをS3に保存してGETで取得できる", async () => {
 test("S3のファイルをRangeで取得できる", async () => {
   const mock = new S3Mock();
   await mock.start();
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-s3-"));
   const running = await startWithMock(dataDir, mock);
   onTestFinished(async () => {
     await running.close();
@@ -320,7 +320,7 @@ test("S3のファイルをRangeで取得できる", async () => {
   const payload = Buffer.from("0123456789abcdef");
   const message = await uploadFile(baseUrl, "photo.png", payload);
   const file = fileOf(message);
-  assert.equal(mock.keys().includes(`share-chat/files/${file.stored}`), true);
+  assert.equal(mock.keys().includes(`fugudrop/files/${file.stored}`), true);
 
   const whole = await fetch(`${baseUrl}/files/${file.stored}`);
   assert.equal(whole.status, 200);
@@ -358,7 +358,7 @@ test("S3のファイルをRangeで取得できる", async () => {
 test("S3モードでも再起動相当で履歴とlastIdを復元する", async () => {
   const mock = new S3Mock();
   await mock.start();
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-s3-"));
   onTestFinished(async () => {
     await rm(dataDir, { recursive: true, force: true });
     await mock.stop();
@@ -390,21 +390,21 @@ test("S3モードでも再起動相当で履歴とlastIdを復元する", async 
 test("prune後もS3モードでidを再利用しない", async () => {
   const mock = new S3Mock();
   await mock.start();
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-s3-"));
   onTestFinished(async () => {
     await rm(dataDir, { recursive: true, force: true });
     await mock.stop();
   });
 
   const old: Message = { id: 7, ts: Date.now() - 10 * 86_400_000, kind: "text", text: "old" };
-  mock.objects.set("share-chat/messages/000000000007.json", {
+  mock.objects.set("fugudrop/messages/000000000007.json", {
     body: Buffer.from(JSON.stringify(old)),
     contentType: "application/json",
   });
 
   const first = await startWithMock(dataDir, mock);
   await first.storage.prune(1);
-  assert.equal(mock.objects.has("share-chat/messages/000000000007.json"), false);
+  assert.equal(mock.objects.has("fugudrop/messages/000000000007.json"), false);
   assert.equal((await first.storage.addText("after prune")).id, 8);
   await first.close();
 
@@ -419,13 +419,13 @@ test("prune後もS3モードでidを再利用しない", async () => {
 test("壊れたメッセージオブジェクトをスキップする", async () => {
   const mock = new S3Mock();
   await mock.start();
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-s3-"));
   const valid: Message = { id: 3, ts: Date.now(), kind: "text", text: "valid" };
-  mock.objects.set("share-chat/messages/000000000003.json", {
+  mock.objects.set("fugudrop/messages/000000000003.json", {
     body: Buffer.from(JSON.stringify(valid)),
     contentType: "application/json",
   });
-  mock.objects.set("share-chat/messages/000000000005.json", {
+  mock.objects.set("fugudrop/messages/000000000005.json", {
     body: Buffer.from("not json"),
     contentType: "application/json",
   });
@@ -449,22 +449,22 @@ test("壊れたメッセージオブジェクトをスキップする", async ()
 test("参照されない古いファイルだけを起動時に削除する", async () => {
   const mock = new S3Mock();
   await mock.start();
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-s3-"));
   const stored = randomUUID();
-  mock.objects.set("share-chat/files/orphan", { body: Buffer.from("orphan"), contentType: "text/plain" });
-  mock.objects.set("share-chat/files/new-orphan", {
+  mock.objects.set("fugudrop/files/orphan", { body: Buffer.from("orphan"), contentType: "text/plain" });
+  mock.objects.set("fugudrop/files/new-orphan", {
     body: Buffer.from("new"),
     contentType: "text/plain",
     lastModified: new Date(),
   });
-  mock.objects.set(`share-chat/files/${stored}`, { body: Buffer.from("keep"), contentType: "text/plain" });
+  mock.objects.set(`fugudrop/files/${stored}`, { body: Buffer.from("keep"), contentType: "text/plain" });
   const message: Message = {
     id: 1,
     ts: Date.now(),
     kind: "file",
     file: { name: "keep.txt", stored, size: 4, mime: "text/plain" },
   };
-  mock.objects.set("share-chat/messages/000000000001.json", {
+  mock.objects.set("fugudrop/messages/000000000001.json", {
     body: Buffer.from(JSON.stringify(message)),
     contentType: "application/json",
   });
@@ -476,9 +476,9 @@ test("参照されない古いファイルだけを起動時に削除する", as
     await mock.stop();
   });
 
-  assert.equal(mock.objects.has("share-chat/files/orphan"), false);
-  assert.equal(mock.objects.has("share-chat/files/new-orphan"), true);
-  assert.equal(mock.objects.has(`share-chat/files/${stored}`), true);
+  assert.equal(mock.objects.has("fugudrop/files/orphan"), false);
+  assert.equal(mock.objects.has("fugudrop/files/new-orphan"), true);
+  assert.equal(mock.objects.has(`fugudrop/files/${stored}`), true);
   const response = await fetch(`${baseUrlOf(running.server)}/files/${stored}`);
   assert.equal(response.status, 200);
   assert.equal(await response.text(), "keep");
@@ -487,7 +487,7 @@ test("参照されない古いファイルだけを起動時に削除する", as
 test("S3モードでも上限超過と中断で一時ファイルを残さない", async () => {
   const mock = new S3Mock();
   await mock.start();
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-s3-"));
   const running = await startWithMock(dataDir, mock, { maxUploadBytes: 64 * 1024 });
   onTestFinished(async () => {
     await running.close();
@@ -503,7 +503,7 @@ test("S3モードでも上限超過と中断で一時ファイルを残さない
   });
   assert.equal(tooLarge.status, 413);
   assert.equal(
-    mock.keys().some((key) => key.startsWith("share-chat/files/")),
+    mock.keys().some((key) => key.startsWith("fugudrop/files/")),
     false,
   );
   assert.deepEqual(await readdir(join(dataDir, "tmp")), []);
@@ -518,7 +518,7 @@ test("S3モードでも上限超過と中断で一時ファイルを残さない
   request.destroy();
   await waitFor(async () => (await readdir(join(dataDir, "tmp"))).length === 0);
   assert.equal(
-    mock.keys().some((key) => key.startsWith("share-chat/files/")),
+    mock.keys().some((key) => key.startsWith("fugudrop/files/")),
     false,
   );
 });
@@ -527,10 +527,10 @@ test("ListObjectsV2のページングを越えて履歴を読む", async () => {
   const mock = new S3Mock();
   await mock.start();
   mock.pageSize = 2;
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-s3-"));
   for (let id = 1; id <= 5; id += 1) {
     const message: Message = { id, ts: Date.now(), kind: "text", text: `message ${id}` };
-    mock.objects.set(`share-chat/messages/${String(id).padStart(12, "0")}.json`, {
+    mock.objects.set(`fugudrop/messages/${String(id).padStart(12, "0")}.json`, {
       body: Buffer.from(JSON.stringify(message)),
       contentType: "application/json",
     });
@@ -554,7 +554,7 @@ test("ListObjectsV2のページングを越えて履歴を読む", async () => {
 test("S3にファイル本体がない場合は404を返し削除も失敗しない", async () => {
   const mock = new S3Mock();
   await mock.start();
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-s3-"));
   const stored = randomUUID();
   const message: Message = {
     id: 1,
@@ -562,7 +562,7 @@ test("S3にファイル本体がない場合は404を返し削除も失敗しな
     kind: "file",
     file: { name: "missing.txt", stored, size: 1, mime: "text/plain" },
   };
-  mock.objects.set("share-chat/messages/000000000001.json", {
+  mock.objects.set("fugudrop/messages/000000000001.json", {
     body: Buffer.from(JSON.stringify(message)),
     contentType: "application/json",
   });
@@ -582,8 +582,8 @@ test("S3にファイル本体がない場合は404を返し削除も失敗しな
 test("S3へのメッセージ保存に失敗したらメモリに残さない", async () => {
   const mock = new S3Mock();
   await mock.start();
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
-  mock.failedPuts.add("share-chat/messages/000000000001.json");
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-s3-"));
+  mock.failedPuts.add("fugudrop/messages/000000000001.json");
   const running = await startWithMock(dataDir, mock);
   onTestFinished(async () => {
     await running.close();
@@ -595,14 +595,14 @@ test("S3へのメッセージ保存に失敗したらメモリに残さない", 
   assert.equal(running.storage.getLastId(), 0);
   assert.equal(running.storage.getMessagePage().messages.length, 0);
 
-  mock.failedPuts.delete("share-chat/messages/000000000001.json");
+  mock.failedPuts.delete("fugudrop/messages/000000000001.json");
   assert.equal((await running.storage.addText("next")).id, 1);
 });
 
 test("lastIdはメッセージの配信準備ができてから進む", async () => {
   const mock = new S3Mock();
   await mock.start();
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-s3-"));
   const running = await startWithMock(dataDir, mock);
   onTestFinished(async () => {
     await running.close();
@@ -610,17 +610,17 @@ test("lastIdはメッセージの配信準備ができてから進む", async ()
     await mock.stop();
   });
 
-  mock.hold("share-chat/last-id");
+  mock.hold("fugudrop/last-id");
   const adding = running.storage.addText("hello");
-  await waitFor(async () => mock.objects.has("share-chat/messages/000000000001.json"));
+  await waitFor(async () => mock.objects.has("fugudrop/messages/000000000001.json"));
   await waitFor(async () => running.storage.getLastId() === 1);
   assert.deepEqual(
     running.storage.getMessagePage().messages.map((message) => message.id),
     [1],
   );
 
-  mock.release("share-chat/last-id");
+  mock.release("fugudrop/last-id");
   assert.equal((await adding).id, 1);
-  await waitFor(async () => mock.objects.has("share-chat/last-id"));
-  assert.equal(mock.objects.get("share-chat/last-id")?.body.toString(), "1\n");
+  await waitFor(async () => mock.objects.has("fugudrop/last-id"));
+  assert.equal(mock.objects.get("fugudrop/last-id")?.body.toString(), "1\n");
 });
