@@ -69,6 +69,8 @@ S3_SECRET_ACCESS_KEY=...
 
 主なオプション: `host`、`port`、`dataDir`（既定 `/var/lib/share-chat`）、`environmentFile`、`user`、`group`、`openFirewall`。
 
+`environmentFile` は文字列（例 `"/etc/share-chat.env"`）で渡してください。パスリテラルにすると秘密ファイルが Nix store にコピーされます。`dataDir` を `/home` 以下にすると `ProtectHome = true` と衝突するので、既定の `/var/lib/share-chat` のままが無難です。`user` / `group` を既定以外にする場合は、そのユーザー / グループを事前に作成してください。
+
 ## スマホからの使い方
 
 1. スマホと PC を同じネットワークにつなぎます。

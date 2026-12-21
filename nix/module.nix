@@ -37,11 +37,12 @@ in
     };
 
     environmentFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
+      type = lib.types.nullOr lib.types.str;
       default = null;
       description = ''
         File with secrets such as S3 credentials, SHARE_PASSWORD and API_TOKEN.
         Keep it outside the Nix store (for example /etc/share-chat.env, mode 0600).
+        Pass it as a string so the file is not copied into the Nix store.
       '';
     };
 
@@ -65,12 +66,16 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    users.groups.${cfg.group} = { };
-    users.users.${cfg.user} = {
-      isSystemUser = true;
-      group = cfg.group;
-      home = cfg.dataDir;
-      createHome = false;
+    users.groups = lib.mkIf (cfg.group == "share-chat") {
+      share-chat = { };
+    };
+    users.users = lib.mkIf (cfg.user == "share-chat") {
+      share-chat = {
+        isSystemUser = true;
+        group = cfg.group;
+        home = cfg.dataDir;
+        createHome = false;
+      };
     };
 
     systemd.tmpfiles.rules = [
