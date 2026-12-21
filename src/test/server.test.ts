@@ -6,7 +6,7 @@ import { request as httpRequest, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import test, { type TestContext } from "node:test";
+import { onTestFinished, test, vi } from "vitest";
 import { readConfig, type Config } from "../config.js";
 import { MAX_JSON_BYTES, MAX_PAGE_BYTES, MAX_TEXT_BYTES } from "../limits.js";
 import { LocalObjectStore } from "../object_store.js";
@@ -61,17 +61,17 @@ const readMessageObjects = async (dataDir: string): Promise<Message[]> => {
 
 const listDir = (path: string): Promise<string[]> => readdir(path).catch(() => []);
 
-const startAt = async (t: TestContext, dataDir: string, overrides: Partial<Config> = {}): Promise<TestApp> => {
+const startAt = async (dataDir: string, overrides: Partial<Config> = {}): Promise<TestApp> => {
   const running = await startChatServer(testConfig(dataDir, overrides));
-  t.after(async () => {
+  onTestFinished(async () => {
     await running.close();
     await rm(dataDir, { recursive: true, force: true });
   });
   return { baseUrl: baseUrlOf(running.server), dataDir, storage: running.storage };
 };
 
-const startApp = async (t: TestContext, overrides: Partial<Config> = {}): Promise<TestApp> =>
-  startAt(t, await mkdtemp(join(tmpdir(), "share-chat-")), overrides);
+const startApp = async (overrides: Partial<Config> = {}): Promise<TestApp> =>
+  startAt(await mkdtemp(join(tmpdir(), "share-chat-")), overrides);
 
 const textOf = (message: Message): string => {
   if (message.kind !== "text") throw new Error("expected a text message");
@@ -137,8 +137,8 @@ const readChunk = (
     );
   });
 
-test("テキストを投稿するとGETで取得できる", async (t) => {
-  const app = await startApp(t);
+test("テキストを投稿するとGETで取得できる", async () => {
+  const app = await startApp();
   const posted = await postText(app.baseUrl, "hello");
   assert.equal(posted.kind, "text");
   assert.equal(textOf(posted), "hello");
@@ -152,8 +152,8 @@ test("テキストを投稿するとGETで取得できる", async (t) => {
   assert.equal(data.hasMore, false);
 });
 
-test("200KiBのテキストを投稿してGETで読み戻せる", async (t) => {
-  const app = await startApp(t);
+test("200KiBのテキストを投稿してGETで読み戻せる", async () => {
+  const app = await startApp();
   const text = "a".repeat(200 * 1024);
   const posted = await postText(app.baseUrl, text);
   assert.equal(textOf(posted), text);
@@ -165,8 +165,8 @@ test("200KiBのテキストを投稿してGETで読み戻せる", async (t) => {
   assert.equal(data.messages[0] && textOf(data.messages[0]), text);
 });
 
-test("テキスト上限ちょうどは投稿でき1バイト超過は413になる", async (t) => {
-  const app = await startApp(t);
+test("テキスト上限ちょうどは投稿でき1バイト超過は413になる", async () => {
+  const app = await startApp();
   const atLimit = await postText(app.baseUrl, "a".repeat(MAX_TEXT_BYTES));
   assert.equal(Buffer.byteLength(textOf(atLimit), "utf8"), MAX_TEXT_BYTES);
 
@@ -179,8 +179,8 @@ test("テキスト上限ちょうどは投稿でき1バイト超過は413にな�
   assert.deepEqual(await response.json(), { error: "text too large" });
 });
 
-test("JSONエスケープで膨らむ制御文字でもテキスト上限内なら投稿できる", async (t) => {
-  const app = await startApp(t);
+test("JSONエスケープで膨らむ制御文字でもテキスト上限内なら投稿できる", async () => {
+  const app = await startApp();
   const text = "\u0001".repeat(MAX_TEXT_BYTES);
   const response = await fetch(`${app.baseUrl}/api/messages`, {
     method: "POST",
@@ -191,8 +191,8 @@ test("JSONエスケープで膨らむ制御文字でもテキスト上限内な�
   assert.equal(textOf((await response.json()) as Message), text);
 });
 
-test("2MiBの境界をまたぐマルチバイト文字は413になる", async (t) => {
-  const app = await startApp(t);
+test("2MiBの境界をまたぐマルチバイト文字は413になる", async () => {
+  const app = await startApp();
   const fits = "a".repeat(MAX_TEXT_BYTES - 3) + "あ";
   assert.equal(Buffer.byteLength(fits, "utf8"), MAX_TEXT_BYTES);
   await postText(app.baseUrl, fits);
@@ -206,8 +206,8 @@ test("2MiBの境界をまたぐマルチバイト文字は413になる", async (
   assert.equal(response.status, 413);
 });
 
-test("JSON本文が上限を超えるとbodyLimitで413を返す", async (t) => {
-  const app = await startApp(t);
+test("JSON本文が上限を超えるとbodyLimitで413を返す", async () => {
+  const app = await startApp();
   const response = await fetch(`${app.baseUrl}/api/messages`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -217,8 +217,8 @@ test("JSON本文が上限を超えるとbodyLimitで413を返す", async (t) => 
   assert.deepEqual(await response.json(), { error: "text too large" });
 });
 
-test("afterを指定すると指定IDより新しいメッセージだけを返す", async (t) => {
-  const app = await startApp(t);
+test("afterを指定すると指定IDより新しいメッセージだけを返す", async () => {
+  const app = await startApp();
   const first = await postText(app.baseUrl, "first");
   const second = await postText(app.baseUrl, "second");
 
@@ -235,8 +235,8 @@ test("afterを指定すると指定IDより新しいメッセージだけを返�
 });
 
 // H2 の fd リークは再現が不安定なため自動テストしない（Readable.toWeb の cancel で read stream を破棄する）。
-test("ファイルをアップロードすると内容を取得できRangeで206を返す", async (t) => {
-  const app = await startApp(t);
+test("ファイルをアップロードすると内容を取得できRangeで206を返す", async () => {
+  const app = await startApp();
   const payload = Buffer.from("0123456789abcdef");
   const message = await uploadFile(app.baseUrl, "photo.png", payload, "image/png");
   const file = fileOf(message);
@@ -281,8 +281,8 @@ test("ファイルをアップロードすると内容を取得できRangeで206
   assert.equal(await pageHead.text(), "");
 });
 
-test("サイズ上限を超えたアップロードは413で残骸を残さない", async (t) => {
-  const app = await startApp(t, { maxUploadBytes: 8 });
+test("サイズ上限を超えたアップロードは413で残骸を残さない", async () => {
+  const app = await startApp({ maxUploadBytes: 8 });
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(new Uint8Array(32));
@@ -304,8 +304,8 @@ test("サイズ上限を超えたアップロードは413で残骸を残さな�
   assert.equal(data.messages.length, 0);
 });
 
-test("パスワードありでは未認証が401でログイン後に200になる", async (t) => {
-  const app = await startApp(t, { sharePassword: "secret", trustProxy: true });
+test("パスワードありでは未認証が401でログイン後に200になる", async () => {
+  const app = await startApp({ sharePassword: "secret", trustProxy: true });
 
   const unauthorized = await fetch(`${app.baseUrl}/api/messages`);
   assert.equal(unauthorized.status, 401);
@@ -324,8 +324,8 @@ test("パスワードありでは未認証が401でログイン後に200にな�
   assert.equal(authorized.status, 200);
 });
 
-test("API_TOKENがあればBearerでも認証できる", async (t) => {
-  const app = await startApp(t, { sharePassword: "secret", apiToken: "token-123" });
+test("API_TOKENがあればBearerでも認証できる", async () => {
+  const app = await startApp({ sharePassword: "secret", apiToken: "token-123" });
   assert.equal((await fetch(`${app.baseUrl}/api/messages`)).status, 401);
   assert.equal(
     (await fetch(`${app.baseUrl}/api/messages`, { headers: { Authorization: "Bearer token-123" } })).status,
@@ -341,8 +341,8 @@ test("API_TOKENがあればBearerでも認証できる", async (t) => {
   );
 });
 
-test("パスワードの失敗が続くと429を返す", async (t) => {
-  const app = await startApp(t, { sharePassword: "secret" });
+test("パスワードの失敗が続くと429を返す", async () => {
+  const app = await startApp({ sharePassword: "secret" });
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const forwardedFor = { "X-Forwarded-For": `10.0.0.${attempt}` };
     assert.equal((await login(app.baseUrl, "wrong", forwardedFor)).status, 401);
@@ -352,28 +352,31 @@ test("パスワードの失敗が続くと429を返す", async (t) => {
   assert.ok(blocked.headers.get("retry-after"));
 });
 
-test("TRUST_PROXYがfalseならX-Forwarded-Protoを無視する", async (t) => {
-  const app = await startApp(t, { sharePassword: "secret" });
+test("TRUST_PROXYがfalseならX-Forwarded-Protoを無視する", async () => {
+  const app = await startApp({ sharePassword: "secret" });
   const response = await login(app.baseUrl, "secret", { "X-Forwarded-Proto": "https" });
   assert.equal(response.status, 200);
   assert.doesNotMatch(response.headers.get("set-cookie") ?? "", /Secure/);
 });
 
-test("TRUST_PROXY時は右端のIPごとに制限し期限で解除する", { timeout: 10_000 }, async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  const app = await startApp(t, { sharePassword: "secret", trustProxy: true });
+test("TRUST_PROXY時は右端のIPごとに制限し期限で解除する", { timeout: 10_000 }, async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const app = await startApp({ sharePassword: "secret", trustProxy: true });
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const forwardedFor = { "X-Forwarded-For": `203.0.113.9, 198.51.100.1` };
     assert.equal((await login(app.baseUrl, "wrong", forwardedFor)).status, 401);
   }
   assert.equal((await login(app.baseUrl, "secret", { "X-Forwarded-For": "198.51.100.1" })).status, 429);
   assert.equal((await login(app.baseUrl, "secret", { "X-Forwarded-For": "203.0.113.9" })).status, 200);
-  t.mock.timers.tick(31_000);
+  vi.setSystemTime(Date.now() + 31_000);
   assert.equal((await login(app.baseUrl, "secret", { "X-Forwarded-For": "198.51.100.1" })).status, 200);
 });
 
-test("ファイル名にパスやbidi制御文字が含まれてもdata/filesの外に出ない", async (t) => {
-  const app = await startApp(t);
+test("ファイル名にパスやbidi制御文字が含まれてもdata/filesの外に出ない", async () => {
+  const app = await startApp();
   const message = await uploadFile(app.baseUrl, "../../etc/pass\u202Ewd.txt", Buffer.from("secret"), "text/plain");
   const file = fileOf(message);
   assert.equal(file.name.includes("/"), false);
@@ -388,8 +391,8 @@ test("ファイル名にパスやbidi制御文字が含まれてもdata/filesの
   assert.equal(longFile.name.includes("\uFFFD"), false);
 });
 
-test("不正なRangeは416を返す", async (t) => {
-  const app = await startApp(t);
+test("不正なRangeは416を返す", async () => {
+  const app = await startApp();
   const payload = Buffer.from("0123456789");
   const message = await uploadFile(app.baseUrl, "small.txt", payload, "text/plain");
   const file = fileOf(message);
@@ -401,7 +404,7 @@ test("不正なRangeは416を返す", async (t) => {
   assert.equal(response.headers.get("content-range"), `bytes */${payload.length}`);
 });
 
-test("再起動すると履歴とlastIdを復元する", async (t) => {
+test("再起動すると履歴とlastIdを復元する", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
   try {
     const config = testConfig(dataDir);
@@ -438,7 +441,7 @@ test("再起動すると履歴とlastIdを復元する", async (t) => {
   }
 });
 
-test("壊れたオブジェクトを読み飛ばし重複idは先のオブジェクトを残して昇順に並べる", async (t) => {
+test("壊れたオブジェクトを読み飛ばし重複idは先のオブジェクトを残して昇順に並べる", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
   const validFirst: Message = { id: 3, ts: Date.now(), kind: "text", text: "first" };
   const validSecond: Message = { id: 1, ts: Date.now(), kind: "text", text: "second" };
@@ -449,7 +452,7 @@ test("壊れたオブジェクトを読み飛ばし重複idは先のオブジェ
   await writeFile(join(messagesDir(dataDir), "000000000100.json"), "not json");
   await writeFile(join(messagesDir(dataDir), "000000000101.json"), JSON.stringify({ id: "bad" }));
 
-  const app = await startAt(t, dataDir);
+  const app = await startAt(dataDir);
   const response = await fetch(`${app.baseUrl}/api/messages`);
   const data = (await response.json()) as { messages: Message[]; lastId: number };
   assert.deepEqual(
@@ -461,12 +464,12 @@ test("壊れたオブジェクトを読み飛ばし重複idは先のオブジェ
   assert.equal(Number.isNaN(data.lastId), false);
 });
 
-test("last-idがメッセージ最大idより大きければ次はその続きから採番する", async (t) => {
+test("last-idがメッセージ最大idより大きければ次はその続きから採番する", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
   await writeMessageObject(dataDir, { id: 4, ts: Date.now(), kind: "text", text: "kept" });
   await writeFile(join(dataDir, "last-id"), "10\n");
 
-  const app = await startAt(t, dataDir);
+  const app = await startAt(dataDir);
   const response = await fetch(`${app.baseUrl}/api/messages`);
   const data = (await response.json()) as { messages: Message[]; lastId: number };
   assert.deepEqual(
@@ -477,7 +480,7 @@ test("last-idがメッセージ最大idより大きければ次はその続き�
   assert.equal((await app.storage.addText("next")).id, 11);
 });
 
-test("prune後の再起動でもidを再利用しない", async (t) => {
+test("prune後の再起動でもidを再利用しない", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
   try {
     const old: Message = { id: 7, ts: Date.now() - 10 * 86_400_000, kind: "text", text: "old" };
@@ -506,7 +509,7 @@ test("prune後の再起動でもidを再利用しない", async (t) => {
   }
 });
 
-test("pruneとaddが同時に走っても新着を消さない", async (t) => {
+test("pruneとaddが同時に走っても新着を消さない", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
   const filesDir = join(dataDir, "files");
   await mkdir(filesDir, { recursive: true });
@@ -520,7 +523,7 @@ test("pruneとaddが同時に走っても新着を消さない", async (t) => {
   };
   await writeMessageObject(dataDir, old);
 
-  const app = await startAt(t, dataDir);
+  const app = await startAt(dataDir);
   const events: string[] = [];
   const unsubscribe = app.storage.subscribe((event) => events.push(event.type));
   const [, added] = await Promise.all([app.storage.prune(1), app.storage.addText("fresh")]);
@@ -541,8 +544,8 @@ test("pruneとaddが同時に走っても新着を消さない", async (t) => {
   assert.equal((await app.storage.addText("next")).id, 3);
 });
 
-test("中断したアップロードは一時ファイルを残さない", async (t) => {
-  const app = await startApp(t);
+test("中断したアップロードは一時ファイルを残さない", async () => {
+  const app = await startApp();
   const tempDir = join(app.dataDir, "tmp");
   const request = httpRequest(`${app.baseUrl}/api/files?name=partial.bin`, {
     method: "PUT",
@@ -561,17 +564,17 @@ test("中断したアップロードは一時ファイルを残さない", async
   assert.equal(data.messages.length, 0);
 });
 
-test("起動時に残った一時ファイルを削除する", async (t) => {
+test("起動時に残った一時ファイルを削除する", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
   await mkdir(join(dataDir, "tmp"), { recursive: true });
   await writeFile(join(dataDir, "tmp", "leftover.part"), "x");
 
-  const app = await startAt(t, dataDir);
+  const app = await startAt(dataDir);
   assert.deepEqual(await readdir(join(dataDir, "tmp")), []);
   assert.equal((await fetch(`${app.baseUrl}/api/messages`)).status, 200);
 });
 
-test("壊れたメッセージがあると孤児掃除をしない", async (t) => {
+test("壊れたメッセージがあると孤児掃除をしない", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
   const filesDir = join(dataDir, "files");
   await mkdir(filesDir, { recursive: true });
@@ -587,12 +590,12 @@ test("壊れたメッセージがあると孤児掃除をしない", async (t) =
     JSON.stringify({ id: 42, ts: Date.now(), kind: "file", file: { stored: referenced } }),
   );
 
-  await startAt(t, dataDir);
+  await startAt(dataDir);
   assert.equal(existsSync(join(filesDir, referenced)), true);
   assert.equal(existsSync(join(filesDir, orphan)), true);
 });
 
-test("孤児掃除は古い未参照ファイルだけを消す", async (t) => {
+test("孤児掃除は古い未参照ファイルだけを消す", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
   const filesDir = join(dataDir, "files");
   await mkdir(filesDir, { recursive: true });
@@ -603,7 +606,7 @@ test("孤児掃除は古い未参照ファイルだけを消す", async (t) => {
   const old = new Date(Date.now() - 48 * 3_600_000);
   await utimes(join(filesDir, oldOrphan), old, old);
 
-  await startAt(t, dataDir);
+  await startAt(dataDir);
   assert.equal(existsSync(join(filesDir, oldOrphan)), false);
   assert.equal(existsSync(join(filesDir, newOrphan)), true);
 });
@@ -653,8 +656,8 @@ test("S3モードで5GiBを超える上限は起動エラーになる", () => {
   assert.equal(readConfig({ MAX_UPLOAD_MB: "5121" }).maxUploadBytes, 5121 * 1024 * 1024);
 });
 
-test("appendに失敗したメッセージはメモリに残らない", async (t) => {
-  const app = await startApp(t);
+test("appendに失敗したメッセージはメモリに残らない", async () => {
+  const app = await startApp();
   const first = await app.storage.addText("first");
   const messagesPath = messagesDir(app.dataDir);
   await chmod(messagesPath, 0o555);
@@ -670,8 +673,8 @@ test("appendに失敗したメッセージはメモリに残らない", async (t
   assert.equal((await app.storage.addText("next")).id, first.id + 1);
 });
 
-test("addFileに失敗したアップロードは保存ファイルを残さない", async (t) => {
-  const app = await startApp(t);
+test("addFileに失敗したアップロードは保存ファイルを残さない", async () => {
+  const app = await startApp();
   await app.storage.addText("create the log");
   const messagesPath = messagesDir(app.dataDir);
   await chmod(messagesPath, 0o555);
@@ -711,8 +714,8 @@ test("closeは進行中のアップロードを待つ", async () => {
   }
 });
 
-test("SSEで新着が届く", { timeout: 10_000 }, async (t) => {
-  const app = await startApp(t);
+test("SSEで新着が届く", { timeout: 10_000 }, async () => {
+  const app = await startApp();
   const response = await fetch(`${app.baseUrl}/api/events`);
   assert.equal(response.status, 200);
   const body = response.body;
@@ -734,8 +737,8 @@ test("SSEで新着が届く", { timeout: 10_000 }, async (t) => {
   await reader.cancel();
 });
 
-test("100件超の履歴をbeforeで遡れる", async (t) => {
-  const app = await startApp(t);
+test("100件超の履歴をbeforeで遡れる", async () => {
+  const app = await startApp();
   for (let index = 0; index < 205; index += 1) {
     await app.storage.addText(`message ${index}`);
   }
@@ -762,8 +765,8 @@ test("100件超の履歴をbeforeで遡れる", async (t) => {
   assert.equal(oldestData.hasMore, false);
 });
 
-test("ページはバイト予算を超えずhasMoreで残りを示す", async (t) => {
-  const app = await startApp(t);
+test("ページはバイト予算を超えずhasMoreで残りを示す", async () => {
+  const app = await startApp();
   const text = "a".repeat(MAX_TEXT_BYTES);
   for (let index = 0; index < 6; index += 1) await postText(app.baseUrl, text);
 
@@ -791,21 +794,21 @@ test("ページはバイト予算を超えずhasMoreで残りを示す", async (
   assert.ok(pages > 1);
 });
 
-test("未知のパスは404を返す", async (t) => {
-  const app = await startApp(t);
+test("未知のパスは404を返す", async () => {
+  const app = await startApp();
   const response = await fetch(`${app.baseUrl}/unknown`);
   assert.equal(response.status, 404);
   assert.equal(await response.text(), "not found");
 });
 
-test("パスワードありではファイル配信も401になる", async (t) => {
-  const app = await startApp(t, { sharePassword: "secret" });
+test("パスワードありではファイル配信も401になる", async () => {
+  const app = await startApp({ sharePassword: "secret" });
   const response = await fetch(`${app.baseUrl}/files/00000000-0000-0000-0000-000000000000`);
   assert.equal(response.status, 401);
 });
 
-test("HEAD /api/eventsは購読を残さない", async (t) => {
-  const app = await startApp(t);
+test("HEAD /api/eventsは購読を残さない", async () => {
+  const app = await startApp();
   const response = await fetch(`${app.baseUrl}/api/events`, { method: "HEAD" });
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("content-type"), "text/event-stream; charset=utf-8");
@@ -815,14 +818,14 @@ test("HEAD /api/eventsは購読を残さない", async (t) => {
   assert.equal(app.storage.listenerCount(), 0);
 });
 
-test("GET /api/loginは認証を要求する", async (t) => {
-  const app = await startApp(t, { sharePassword: "secret" });
+test("GET /api/loginは認証を要求する", async () => {
+  const app = await startApp({ sharePassword: "secret" });
   const response = await fetch(`${app.baseUrl}/api/login`);
   assert.equal(response.status, 401);
 });
 
-test("制限中は大きい本文でも429を返す", async (t) => {
-  const app = await startApp(t, { sharePassword: "secret" });
+test("制限中は大きい本文でも429を返す", async () => {
+  const app = await startApp({ sharePassword: "secret" });
   for (let attempt = 0; attempt < 5; attempt += 1) {
     assert.equal((await login(app.baseUrl, "wrong")).status, 401);
   }
@@ -834,8 +837,8 @@ test("制限中は大きい本文でも429を返す", async (t) => {
   assert.equal(response.status, 429);
 });
 
-test("パスワード未設定なら大きい本文でも200を返す", async (t) => {
-  const app = await startApp(t);
+test("パスワード未設定なら大きい本文でも200を返す", async () => {
+  const app = await startApp();
   const response = await fetch(`${app.baseUrl}/api/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -844,8 +847,8 @@ test("パスワード未設定なら大きい本文でも200を返す", async (t
   assert.equal(response.status, 200);
 });
 
-test("HEAD /api/messagesはGETと同じヘッダーで空の本文を返す", async (t) => {
-  const app = await startApp(t);
+test("HEAD /api/messagesはGETと同じヘッダーで空の本文を返す", async () => {
+  const app = await startApp();
   await postText(app.baseUrl, "head-check");
   const response = await fetch(`${app.baseUrl}/api/messages`, { method: "HEAD" });
   assert.equal(response.status, 200);
@@ -853,8 +856,8 @@ test("HEAD /api/messagesはGETと同じヘッダーで空の本文を返す", as
   assert.equal(await response.text(), "");
 });
 
-test("client.jsがimportするスクリプトはすべて配信される", async (t) => {
-  const app = await startApp(t);
+test("client.jsがimportするスクリプトはすべて配信される", async () => {
+  const app = await startApp();
   const seen = new Set<string>();
   const visit = async (name: string): Promise<void> => {
     if (seen.has(name)) return;
