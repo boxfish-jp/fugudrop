@@ -8,7 +8,9 @@ import { sendText } from "../http/response.js";
 
 const PUBLIC_DIR = resolve(import.meta.dirname, "..", "..", "public");
 const CLIENT_JS = resolve(import.meta.dirname, "..", "client.js");
+const LIMITS_JS = resolve(import.meta.dirname, "..", "limits.js");
 const PROTOCOL_JS = resolve(import.meta.dirname, "..", "protocol.js");
+const TEXT_TRANSFER_JS = resolve(import.meta.dirname, "..", "text_transfer.js");
 
 const INDEX_CSP =
   "default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
@@ -46,5 +48,9 @@ export const registerStaticRoutes = (app: Hono<AppEnv>): void => {
     serveFile(c.req.method, join(PUBLIC_DIR, "manifest.webmanifest"), "application/manifest+json; charset=utf-8"),
   );
   app.get("/client.js", (c) => serveFile(c.req.method, CLIENT_JS, "text/javascript; charset=utf-8"));
+  app.get("/limits.js", (c) => serveFile(c.req.method, LIMITS_JS, "text/javascript; charset=utf-8"));
   app.get("/protocol.js", (c) => serveFile(c.req.method, PROTOCOL_JS, "text/javascript; charset=utf-8"));
+  app.get("/text_transfer.js", (c) =>
+    serveFile(c.req.method, TEXT_TRANSFER_JS, "text/javascript; charset=utf-8"),
+  );
 };

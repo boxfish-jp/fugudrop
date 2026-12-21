@@ -147,6 +147,35 @@ body {
   text-decoration: underline;
 }
 
+.preview {
+  font-size: 13px;
+}
+
+.preview summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.preview-text {
+  margin: 8px 0 0;
+  padding: 10px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.preview-note {
+  margin: 6px 0 0;
+  color: var(--muted);
+}
+
 .progress {
   height: 3px;
   background: var(--panel-strong);

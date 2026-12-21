@@ -1,4 +1,13 @@
+import { MAX_TEXT_BYTES, MAX_TEXT_PREVIEW_BYTES } from "./limits.js";
 import { parseMessage, parseMessageJson, type FileMeta, type Message } from "./protocol.js";
+import {
+  decodeTextPrefix,
+  isPreviewableText,
+  pastedFileName,
+  readTextPrefix,
+  textByteLength,
+  TextPrefixError,
+} from "./text_transfer.js";
 
 const SAFE_IMAGE = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]);
 const SAFE_VIDEO = new Set(["video/mp4", "video/webm", "video/ogg"]);
@@ -112,6 +121,40 @@ const renderMedia = (file: FileMeta): HTMLElement | null => {
   return null;
 };
 
+const renderTextPreview = (file: FileMeta): HTMLElement => {
+  const details = document.createElement("details");
+  details.className = "preview";
+  const summary = document.createElement("summary");
+  summary.textContent = "プレビュー";
+  const pre = document.createElement("pre");
+  pre.className = "preview-text";
+  details.append(summary, pre);
+  let status: "idle" | "loading" | "done" = "idle";
+  details.addEventListener("toggle", () => {
+    if (!details.open || status !== "idle") return;
+    status = "loading";
+    void (async () => {
+      try {
+        const bytes = file.size === 0 ? new Uint8Array() : await readTextPrefix(fileUrl(file), MAX_TEXT_PREVIEW_BYTES);
+        pre.textContent = decodeTextPrefix(bytes, MAX_TEXT_PREVIEW_BYTES);
+        if (file.size > MAX_TEXT_PREVIEW_BYTES) {
+          const note = document.createElement("p");
+          note.className = "preview-note";
+          note.textContent = "先頭 100 KB を表示。全文はダウンロード";
+          details.append(note);
+        }
+        status = "done";
+      } catch (error) {
+        if (error instanceof TextPrefixError && error.status === 401) showLogin();
+        pre.textContent = "プレビューを取得できませんでした";
+        details.open = false;
+        status = "idle";
+      }
+    })();
+  });
+  return details;
+};
+
 const renderFile = (file: FileMeta): HTMLElement => {
   const wrapper = document.createElement("div");
   wrapper.className = "file";
@@ -123,6 +166,7 @@ const renderFile = (file: FileMeta): HTMLElement => {
   card.download = file.name;
   card.textContent = `${file.name} · ${formatSize(file.size)}`;
   wrapper.append(card);
+  if (isPreviewableText(file.mime)) wrapper.append(renderTextPreview(file));
   return wrapper;
 };
 
@@ -320,6 +364,10 @@ const sendText = async (): Promise<void> => {
   if (sendButton.disabled) return;
   const text = textInput.value;
   if (text.trim().length === 0) return;
+  if (textByteLength(text) > MAX_TEXT_BYTES) {
+    await uploadPastedText(text);
+    return;
+  }
   setSending(true);
   try {
     const response = await fetch("/api/messages", {
@@ -329,6 +377,10 @@ const sendText = async (): Promise<void> => {
     });
     if (response.status === 401) {
       showLogin();
+      return;
+    }
+    if (response.status === 413) {
+      showError("送信できませんでした（413）。ファイルとして添付してください");
       return;
     }
     if (!response.ok) {
@@ -349,7 +401,7 @@ const sendText = async (): Promise<void> => {
   }
 };
 
-const uploadFile = (file: File): Promise<void> =>
+const uploadFile = (file: File): Promise<boolean> =>
   new Promise((resolveUpload) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", `/api/files?name=${encodeURIComponent(file.name)}`);
@@ -361,29 +413,45 @@ const uploadFile = (file: File): Promise<void> =>
     xhr.onload = () => {
       if (xhr.status === 401) {
         showLogin();
+        resolveUpload(false);
       } else if (xhr.status >= 200 && xhr.status < 300) {
         const message = parseMessageJson(xhr.responseText);
         if (message) receiveMessage(message);
         else showError("アップロードの応答を読み取れませんでした");
+        resolveUpload(true);
       } else {
         showError(`アップロードに失敗しました (${xhr.status})`);
+        resolveUpload(false);
       }
-      resolveUpload();
     };
     xhr.onerror = () => {
       showError("アップロードに失敗しました");
-      resolveUpload();
+      resolveUpload(false);
     };
     xhr.onabort = () => {
       showError("アップロードを中止しました");
-      resolveUpload();
+      resolveUpload(false);
     };
     xhr.ontimeout = () => {
       showError("アップロードがタイムアウトしました");
-      resolveUpload();
+      resolveUpload(false);
     };
     xhr.send(file);
   });
+
+const uploadPastedText = async (text: string): Promise<void> => {
+  setSending(true);
+  try {
+    const uploaded = await uploadFile(new File([text], pastedFileName(new Date()), { type: "text/plain" }));
+    if (uploaded && textInput.value === text) {
+      textInput.value = "";
+      textInput.style.height = "auto";
+    }
+  } finally {
+    setSending(false);
+    setProgress(null);
+  }
+};
 
 const uploadFiles = async (files: FileList | File[]): Promise<void> => {
   if (attachButton.disabled) return;
