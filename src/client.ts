@@ -128,13 +128,39 @@ const renderTextPreview = (file: FileMeta): HTMLElement => {
   details.className = "preview";
   const summary = document.createElement("summary");
   summary.textContent = "プレビュー";
+
+  const panel = document.createElement("div");
+  panel.className = "preview-panel";
+
+  const header = document.createElement("div");
+  header.className = "preview-header";
+
+  const name = document.createElement("span");
+  name.className = "preview-name";
+  name.textContent = file.name;
+
+  const size = document.createElement("span");
+  size.className = "preview-meta";
+  size.textContent = formatSize(file.size);
+
+  const download = document.createElement("a");
+  download.className = "preview-download";
+  download.href = fileUrl(file);
+  download.download = file.name;
+  download.textContent = "ダウンロード";
+
   const pre = document.createElement("pre");
   pre.className = "preview-text";
-  details.append(summary, pre);
+
+  header.append(name, size, download);
+  panel.append(header, pre);
+  details.append(summary, panel);
+
   let status: "idle" | "loading" | "done" = "idle";
   details.addEventListener("toggle", () => {
     if (!details.open || status !== "idle") return;
     status = "loading";
+    pre.textContent = "読み込み中…";
     void (async () => {
       try {
         const bytes = file.size === 0 ? new Uint8Array() : await readTextPrefix(fileUrl(file), MAX_TEXT_PREVIEW_BYTES);
@@ -142,8 +168,8 @@ const renderTextPreview = (file: FileMeta): HTMLElement => {
         if (file.size > MAX_TEXT_PREVIEW_BYTES) {
           const note = document.createElement("p");
           note.className = "preview-note";
-          note.textContent = "先頭 100 KB を表示。全文はダウンロード";
-          details.append(note);
+          note.textContent = "先頭 100 KiB を表示。全文はダウンロード";
+          panel.append(note);
         }
         status = "done";
       } catch (error) {
