@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { readConfig, type Config } from "../config.js";
+import { MAX_JSON_BYTES, MAX_TEXT_BYTES } from "../limits.js";
 import { LocalObjectStore } from "../object_store.js";
 import type { FileMeta, Message } from "../protocol.js";
 import { startChatServer } from "../server.js";
@@ -149,6 +150,56 @@ test("テキストを投稿するとGETで取得できる", async (t) => {
   assert.equal(data.messages[0] && textOf(data.messages[0]), "hello");
   assert.equal(data.lastId, posted.id);
   assert.equal(data.hasMore, false);
+});
+
+test("200KBのテキストを投稿してGETで読み戻せる", async (t) => {
+  const app = await startApp(t);
+  const text = "a".repeat(200 * 1024);
+  const posted = await postText(app.baseUrl, text);
+  assert.equal(textOf(posted), text);
+
+  const response = await fetch(`${app.baseUrl}/api/messages?after=0`);
+  assert.equal(response.status, 200);
+  const data = (await response.json()) as { messages: Message[] };
+  assert.equal(data.messages.length, 1);
+  assert.equal(data.messages[0] && textOf(data.messages[0]), text);
+});
+
+test("テキスト上限ちょうどは投稿でき1バイト超過は413になる", async (t) => {
+  const app = await startApp(t);
+  const atLimit = await postText(app.baseUrl, "a".repeat(MAX_TEXT_BYTES));
+  assert.equal(Buffer.byteLength(textOf(atLimit), "utf8"), MAX_TEXT_BYTES);
+
+  const response = await fetch(`${app.baseUrl}/api/messages`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "a".repeat(MAX_TEXT_BYTES + 1) }),
+  });
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), { error: "text too large" });
+});
+
+test("JSONエスケープで膨らむ制御文字でもテキスト上限内なら投稿できる", async (t) => {
+  const app = await startApp(t);
+  const text = "\u0001".repeat(MAX_TEXT_BYTES);
+  const response = await fetch(`${app.baseUrl}/api/messages`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+  assert.equal(response.status, 201);
+  assert.equal(textOf((await response.json()) as Message), text);
+});
+
+test("JSON本文が上限を超えると413を返す", async (t) => {
+  const app = await startApp(t);
+  const response = await fetch(`${app.baseUrl}/api/messages`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "a".repeat(MAX_JSON_BYTES) }),
+  });
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), { error: "text too large" });
 });
 
 test("afterを指定すると指定IDより新しいメッセージだけを返す", async (t) => {

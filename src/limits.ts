@@ -1,0 +1,2 @@
+export const MAX_TEXT_BYTES = 2 * 1024 * 1024;
+export const MAX_JSON_BYTES = MAX_TEXT_BYTES * 6 + 8 * 1024;

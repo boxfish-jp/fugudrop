@@ -1,4 +1,6 @@
+import { MAX_TEXT_BYTES } from "./limits.js";
 import { parseMessage, parseMessageJson, type FileMeta, type Message } from "./protocol.js";
+import { pastedFileName, textByteLength } from "./text_transfer.js";
 
 const SAFE_IMAGE = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]);
 const SAFE_VIDEO = new Set(["video/mp4", "video/webm", "video/ogg"]);
@@ -24,6 +26,7 @@ const progress = byId<HTMLDivElement>("progress");
 const progressBar = byId<HTMLDivElement>("progress-bar");
 const olderButton = byId<HTMLButtonElement>("load-older");
 const errorElement = byId<HTMLDivElement>("error");
+const TEXT_TOO_LARGE = "テキストが大きすぎます（上限 2 MB）。ファイルとして添付してください";
 
 let lastId = 0;
 let hasMore = false;
@@ -320,6 +323,10 @@ const sendText = async (): Promise<void> => {
   if (sendButton.disabled) return;
   const text = textInput.value;
   if (text.trim().length === 0) return;
+  if (textByteLength(text) > MAX_TEXT_BYTES) {
+    await uploadPastedText(text);
+    return;
+  }
   setSending(true);
   try {
     const response = await fetch("/api/messages", {
@@ -329,6 +336,10 @@ const sendText = async (): Promise<void> => {
     });
     if (response.status === 401) {
       showLogin();
+      return;
+    }
+    if (response.status === 413) {
+      showError(TEXT_TOO_LARGE);
       return;
     }
     if (!response.ok) {
@@ -349,7 +360,7 @@ const sendText = async (): Promise<void> => {
   }
 };
 
-const uploadFile = (file: File): Promise<void> =>
+const uploadFile = (file: File): Promise<boolean> =>
   new Promise((resolveUpload) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", `/api/files?name=${encodeURIComponent(file.name)}`);
@@ -361,29 +372,45 @@ const uploadFile = (file: File): Promise<void> =>
     xhr.onload = () => {
       if (xhr.status === 401) {
         showLogin();
+        resolveUpload(false);
       } else if (xhr.status >= 200 && xhr.status < 300) {
         const message = parseMessageJson(xhr.responseText);
         if (message) receiveMessage(message);
         else showError("アップロードの応答を読み取れませんでした");
+        resolveUpload(message !== null);
       } else {
         showError(`アップロードに失敗しました (${xhr.status})`);
+        resolveUpload(false);
       }
-      resolveUpload();
     };
     xhr.onerror = () => {
       showError("アップロードに失敗しました");
-      resolveUpload();
+      resolveUpload(false);
     };
     xhr.onabort = () => {
       showError("アップロードを中止しました");
-      resolveUpload();
+      resolveUpload(false);
     };
     xhr.ontimeout = () => {
       showError("アップロードがタイムアウトしました");
-      resolveUpload();
+      resolveUpload(false);
     };
     xhr.send(file);
   });
+
+const uploadPastedText = async (text: string): Promise<void> => {
+  setSending(true);
+  try {
+    const uploaded = await uploadFile(new File([text], pastedFileName(new Date()), { type: "text/plain" }));
+    if (uploaded && textInput.value === text) {
+      textInput.value = "";
+      textInput.style.height = "auto";
+    }
+  } finally {
+    setSending(false);
+    setProgress(null);
+  }
+};
 
 const uploadFiles = async (files: FileList | File[]): Promise<void> => {
   if (attachButton.disabled) return;
