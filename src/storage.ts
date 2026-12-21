@@ -3,6 +3,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
+import { MAX_PAGE_BYTES } from "./limits.js";
 import type { GetResult, HeadResult, ObjectStore } from "./object_store.js";
 import { parseMessageJson, type FileMeta, type Message } from "./protocol.js";
 
@@ -148,7 +149,16 @@ export class Storage {
     const before = "before" in query ? query.before : undefined;
     const filtered =
       before === undefined ? this._messages : this._messages.filter((message) => message.id < before);
-    const start = Math.max(0, filtered.length - PAGE_SIZE);
+    let start = filtered.length;
+    let bytes = 0;
+    while (start > 0 && filtered.length - start < PAGE_SIZE) {
+      const message = filtered[start - 1];
+      if (!message) break;
+      const size = Buffer.byteLength(JSON.stringify(message), "utf8");
+      if (start < filtered.length && bytes + size > MAX_PAGE_BYTES) break;
+      bytes += size;
+      start--;
+    }
     return { messages: filtered.slice(start), hasMore: start > 0 };
   }
 

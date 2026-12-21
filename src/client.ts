@@ -1,6 +1,13 @@
 import { MAX_TEXT_BYTES, MAX_TEXT_PREVIEW_BYTES } from "./limits.js";
 import { parseMessage, parseMessageJson, type FileMeta, type Message } from "./protocol.js";
-import { decodeTextPrefix, isPreviewableText, pastedFileName, textByteLength } from "./text_transfer.js";
+import {
+  decodeTextPrefix,
+  isPreviewableText,
+  pastedFileName,
+  readTextPrefix,
+  textByteLength,
+  TextPrefixError,
+} from "./text_transfer.js";
 
 const SAFE_IMAGE = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]);
 const SAFE_VIDEO = new Set(["video/mp4", "video/webm", "video/ogg"]);
@@ -26,7 +33,6 @@ const progress = byId<HTMLDivElement>("progress");
 const progressBar = byId<HTMLDivElement>("progress-bar");
 const olderButton = byId<HTMLButtonElement>("load-older");
 const errorElement = byId<HTMLDivElement>("error");
-const TEXT_TOO_LARGE = "テキストが大きすぎます（上限 2 MB）。ファイルとして添付してください";
 
 let lastId = 0;
 let hasMore = false;
@@ -115,30 +121,6 @@ const renderMedia = (file: FileMeta): HTMLElement | null => {
   return null;
 };
 
-const readTextPrefix = async (url: string, maxBytes: number): Promise<Uint8Array> => {
-  const response = await fetch(url, { headers: { Range: `bytes=0-${maxBytes - 1}` } });
-  if (!response.ok) throw new Error(`preview failed: ${response.status}`);
-  const reader = response.body?.getReader();
-  if (!reader) return new Uint8Array();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (total < maxBytes) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const chunk = value.subarray(0, maxBytes - total);
-    chunks.push(chunk);
-    total += chunk.length;
-  }
-  await reader.cancel().catch(() => undefined);
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return merged;
-};
-
 const renderTextPreview = (file: FileMeta): HTMLElement => {
   const details = document.createElement("details");
   details.className = "preview";
@@ -162,8 +144,10 @@ const renderTextPreview = (file: FileMeta): HTMLElement => {
           details.append(note);
         }
         status = "done";
-      } catch {
+      } catch (error) {
+        if (error instanceof TextPrefixError && error.status === 401) showLogin();
         pre.textContent = "プレビューを取得できませんでした";
+        details.open = false;
         status = "idle";
       }
     })();
@@ -396,7 +380,7 @@ const sendText = async (): Promise<void> => {
       return;
     }
     if (response.status === 413) {
-      showError(TEXT_TOO_LARGE);
+      showError("送信できませんでした（413）。ファイルとして添付してください");
       return;
     }
     if (!response.ok) {
@@ -434,7 +418,7 @@ const uploadFile = (file: File): Promise<boolean> =>
         const message = parseMessageJson(xhr.responseText);
         if (message) receiveMessage(message);
         else showError("アップロードの応答を読み取れませんでした");
-        resolveUpload(message !== null);
+        resolveUpload(true);
       } else {
         showError(`アップロードに失敗しました (${xhr.status})`);
         resolveUpload(false);

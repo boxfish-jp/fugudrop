@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { readConfig, type Config } from "../config.js";
-import { MAX_JSON_BYTES, MAX_TEXT_BYTES } from "../limits.js";
+import { MAX_JSON_BYTES, MAX_PAGE_BYTES, MAX_TEXT_BYTES } from "../limits.js";
 import { LocalObjectStore } from "../object_store.js";
 import type { FileMeta, Message } from "../protocol.js";
 import { startChatServer } from "../server.js";
@@ -152,7 +152,7 @@ test("テキストを投稿するとGETで取得できる", async (t) => {
   assert.equal(data.hasMore, false);
 });
 
-test("200KBのテキストを投稿してGETで読み戻せる", async (t) => {
+test("200KiBのテキストを投稿してGETで読み戻せる", async (t) => {
   const app = await startApp(t);
   const text = "a".repeat(200 * 1024);
   const posted = await postText(app.baseUrl, text);
@@ -191,12 +191,27 @@ test("JSONエスケープで膨らむ制御文字でもテキスト上限内な�
   assert.equal(textOf((await response.json()) as Message), text);
 });
 
-test("JSON本文が上限を超えると413を返す", async (t) => {
+test("2MiBの境界をまたぐマルチバイト文字は413になる", async (t) => {
+  const app = await startApp(t);
+  const fits = "a".repeat(MAX_TEXT_BYTES - 3) + "あ";
+  assert.equal(Buffer.byteLength(fits, "utf8"), MAX_TEXT_BYTES);
+  await postText(app.baseUrl, fits);
+
+  const over = "a".repeat(MAX_TEXT_BYTES - 1) + "あ";
+  const response = await fetch(`${app.baseUrl}/api/messages`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: over }),
+  });
+  assert.equal(response.status, 413);
+});
+
+test("JSON本文が上限を超えるとbodyLimitで413を返す", async (t) => {
   const app = await startApp(t);
   const response = await fetch(`${app.baseUrl}/api/messages`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text: "a".repeat(MAX_JSON_BYTES) }),
+    body: JSON.stringify({ text: "ok", padding: "a".repeat(MAX_JSON_BYTES) }),
   });
   assert.equal(response.status, 413);
   assert.deepEqual(await response.json(), { error: "text too large" });
@@ -747,6 +762,35 @@ test("100件超の履歴をbeforeで遡れる", async (t) => {
   assert.equal(oldestData.hasMore, false);
 });
 
+test("ページはバイト予算を超えずhasMoreで残りを示す", async (t) => {
+  const app = await startApp(t);
+  const text = "a".repeat(MAX_TEXT_BYTES);
+  for (let index = 0; index < 6; index += 1) await postText(app.baseUrl, text);
+
+  let before: number | undefined;
+  let total = 0;
+  let pages = 0;
+  for (;;) {
+    const url = before === undefined ? `${app.baseUrl}/api/messages` : `${app.baseUrl}/api/messages?before=${before}`;
+    const response = await fetch(url);
+    assert.equal(response.status, 200);
+    const data = (await response.json()) as { messages: Message[]; hasMore: boolean };
+    pages += 1;
+    total += data.messages.length;
+    const bytes = data.messages.reduce(
+      (sum, message) => sum + Buffer.byteLength(JSON.stringify(message), "utf8"),
+      0,
+    );
+    assert.ok(data.messages.length >= 1);
+    assert.ok(bytes <= MAX_PAGE_BYTES || data.messages.length === 1);
+    if (!data.hasMore) break;
+    before = data.messages[0]?.id;
+    assert.notEqual(before, undefined);
+  }
+  assert.equal(total, 6);
+  assert.ok(pages > 1);
+});
+
 test("未知のパスは404を返す", async (t) => {
   const app = await startApp(t);
   const response = await fetch(`${app.baseUrl}/unknown`);
@@ -807,4 +851,21 @@ test("HEAD /api/messagesはGETと同じヘッダーで空の本文を返す", as
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^application\/json/);
   assert.equal(await response.text(), "");
+});
+
+test("client.jsがimportするスクリプトはすべて配信される", async (t) => {
+  const app = await startApp(t);
+  const seen = new Set<string>();
+  const visit = async (name: string): Promise<void> => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    const response = await fetch(`${app.baseUrl}/${name}`);
+    assert.equal(response.status, 200, name);
+    const source = await response.text();
+    for (const match of source.matchAll(/(?:from\s+|import\s+)"\.\/([^"]+\.js)"/g)) {
+      if (match[1]) await visit(match[1]);
+    }
+  };
+  await visit("client.js");
+  assert.ok(seen.size > 1);
 });

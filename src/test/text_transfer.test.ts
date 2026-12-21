@@ -9,9 +9,9 @@ test("textByteLengthはUTF-8のバイト長を返す", () => {
   assert.equal(textByteLength("あa"), 4);
 });
 
-test("pastedFileNameはローカル時刻からtxt名を作る", () => {
-  assert.equal(pastedFileName(new Date(2026, 11, 21, 13, 5, 9)), "pasted-20261221-130509.txt");
-  assert.equal(pastedFileName(new Date(2026, 0, 2, 3, 4, 5)), "pasted-20260102-030405.txt");
+test("pastedFileNameはローカル時刻からミリ秒付きのtxt名を作る", () => {
+  assert.equal(pastedFileName(new Date(2026, 11, 21, 13, 5, 9, 123)), "pasted-20261221-130509-123.txt");
+  assert.equal(pastedFileName(new Date(2026, 0, 2, 3, 4, 5, 7)), "pasted-20260102-030405-007.txt");
 });
 
 test("isPreviewableTextはテキスト系のMIMEだけtrueを返す", () => {
