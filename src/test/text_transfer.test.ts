@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decodeTextPrefix, isPreviewableText, pastedFileName, textByteLength } from "../text_transfer.js";
+import { decodeTextPrefix, foldTextLines, isPreviewableText, pastedFileName, textByteLength } from "../text_transfer.js";
+
+const numberedLines = (count: number): string =>
+  Array.from({ length: count }, (_, index) => `line ${index + 1}`).join("\n");
 
 test("textByteLengthはUTF-8のバイト長を返す", () => {
   assert.equal(textByteLength(""), 0);
@@ -31,4 +34,32 @@ test("decodeTextPrefixは指定バイト数で切り詰め不完全な文字を�
   assert.equal(decodeTextPrefix(encoder.encode("あい"), 4), "あ");
   assert.equal(decodeTextPrefix(encoder.encode("あい"), 6), "あい");
   assert.equal(decodeTextPrefix(new Uint8Array(), 10), "");
+});
+
+test("foldTextLinesは行数が上限以下ならnullを返す", () => {
+  assert.equal(foldTextLines("", 30), null);
+  assert.equal(foldTextLines("one line", 30), null);
+  assert.equal(foldTextLines(numberedLines(30), 30), null);
+  assert.equal(foldTextLines("a\nb", 0), null);
+});
+
+test("foldTextLinesは上限を超えると先頭の行と隠れる行数を返す", () => {
+  assert.deepEqual(foldTextLines(numberedLines(31), 3), {
+    head: "line 1\nline 2\nline 3",
+    hiddenLines: 28,
+  });
+  assert.equal(foldTextLines(numberedLines(100), 30)?.hiddenLines, 70);
+});
+
+test("foldTextLinesは末尾の改行を余分な行として数えない", () => {
+  assert.equal(foldTextLines(`${numberedLines(30)}\n`, 30), null);
+  assert.equal(foldTextLines(`${numberedLines(31)}\n`, 30)?.hiddenLines, 1);
+});
+
+test("foldTextLinesは空行も行として数える", () => {
+  assert.deepEqual(foldTextLines("a\n\nb", 2), { head: "a\n", hiddenLines: 1 });
+});
+
+test("foldTextLinesはCRLFの最終行に改行を残さない", () => {
+  assert.deepEqual(foldTextLines("a\r\nb\r\nc", 2), { head: "a\r\nb", hiddenLines: 1 });
 });
