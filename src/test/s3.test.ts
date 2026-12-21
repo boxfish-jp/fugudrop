@@ -232,11 +232,8 @@ const configFor = (dataDir: string, mock: S3Mock, overrides: Partial<Config> = {
   port: 0,
   host: "127.0.0.1",
   dataDir,
-  sharePassword: null,
-  apiToken: null,
   maxUploadBytes: 1024 * 1024,
   retentionDays: 0,
-  trustProxy: false,
   s3: {
     endpoint: mock.url,
     region: "us-east-1",

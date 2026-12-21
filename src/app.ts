@@ -1,9 +1,7 @@
 import { Hono } from "hono";
-import { isAuthExempt, isAuthenticated, LoginLimiter } from "./auth.js";
 import type { Config } from "./config.js";
 import type { AppEnv } from "./http/env.js";
 import { sendJson, sendText } from "./http/response.js";
-import { registerAuthRoutes } from "./routes/auth.js";
 import { registerEventRoutes } from "./routes/events.js";
 import { registerFileRoutes } from "./routes/files.js";
 import { registerMessageRoutes } from "./routes/messages.js";
@@ -15,24 +13,8 @@ export type AppDependencies = {
   storage: Storage;
 };
 
-const isProtectedPath = (path: string): boolean => path.startsWith("/api/") || path.startsWith("/files/");
-
 export const createApp = ({ config, storage }: AppDependencies): Hono<AppEnv> => {
   const app = new Hono<AppEnv>();
-  const limiter = new LoginLimiter();
-
-  app.use("*", async (c, next) => {
-    if (
-      isProtectedPath(c.req.path) &&
-      !isAuthExempt(c.req.method, c.req.path) &&
-      !isAuthenticated(c.env.incoming, config)
-    ) {
-      return sendJson(401, { error: "unauthorized" });
-    }
-    await next();
-  });
-
-  registerAuthRoutes(app, config, limiter);
   registerStaticRoutes(app);
   registerMessageRoutes(app, storage);
   registerFileRoutes(app, storage, config);

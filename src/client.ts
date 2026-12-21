@@ -7,7 +7,6 @@ import {
   isPreviewableText,
   pastedFileName,
   readTextPrefix,
-  TextPrefixError,
 } from "./text_transfer.js";
 
 const COLLAPSED_LINES = 30;
@@ -28,9 +27,6 @@ const sendButton = byId<HTMLButtonElement>("send");
 const attachButton = byId<HTMLButtonElement>("attach");
 const fileInput = byId<HTMLInputElement>("file");
 const statusDot = byId<HTMLSpanElement>("status");
-const loginOverlay = byId<HTMLDivElement>("login");
-const loginForm = byId<HTMLFormElement>("login-form");
-const passwordInput = byId<HTMLInputElement>("password");
 const progress = byId<HTMLDivElement>("progress");
 const progressBar = byId<HTMLDivElement>("progress-bar");
 const olderButton = byId<HTMLButtonElement>("load-older");
@@ -172,8 +168,7 @@ const renderTextPreview = (file: FileMeta): HTMLElement => {
           panel.append(note);
         }
         status = "done";
-      } catch (error) {
-        if (error instanceof TextPrefixError && error.status === 401) showLogin();
+      } catch {
         pre.textContent = "プレビューを取得できませんでした";
         details.open = false;
         status = "idle";
@@ -269,23 +264,11 @@ const receiveMessage = (message: Message): void => {
   insertMessage(message);
 };
 
-const showLogin = (): void => {
-  source?.close();
-  source = null;
-  setStatus(false);
-  loginOverlay.hidden = false;
-  passwordInput.focus();
-};
-
 const loadMessages = async (after?: number): Promise<boolean> => {
   if (loading) return false;
   loading = true;
   try {
     const response = await fetch(after === undefined ? "/api/messages" : `/api/messages?after=${after}`);
-    if (response.status === 401) {
-      showLogin();
-      return false;
-    }
     if (!response.ok) {
       showError(`履歴を読み込めませんでした (${response.status})`);
       return false;
@@ -369,10 +352,6 @@ const loadOlder = async (): Promise<void> => {
   olderButton.disabled = true;
   try {
     const response = await fetch(`/api/messages?before=${oldest}`);
-    if (response.status === 401) {
-      showLogin();
-      return;
-    }
     if (!response.ok) {
       showError(`履歴を読み込めませんでした (${response.status})`);
       return;
@@ -418,10 +397,6 @@ const sendText = async (): Promise<void> => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }),
     });
-    if (response.status === 401) {
-      showLogin();
-      return;
-    }
     if (response.status === 413) {
       showError("送信できませんでした（413）。ファイルとして添付してください");
       return;
@@ -454,10 +429,7 @@ const uploadFile = (file: File): Promise<boolean> =>
       if (event.lengthComputable) setProgress(event.loaded / event.total);
     };
     xhr.onload = () => {
-      if (xhr.status === 401) {
-        showLogin();
-        resolveUpload(false);
-      } else if (xhr.status >= 200 && xhr.status < 300) {
+      if (xhr.status >= 200 && xhr.status < 300) {
         const message = parseMessageJson(xhr.responseText);
         if (message) receiveMessage(message);
         else showError("アップロードの応答を読み取れませんでした");
@@ -554,29 +526,6 @@ document.addEventListener("paste", (event) => {
 
 messagesElement.addEventListener("scroll", () => {
   autoScroll = isNearBottom();
-});
-
-loginForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  try {
-    const response = await fetch("/api/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: passwordInput.value }),
-    });
-    if (!response.ok) {
-      passwordInput.value = "";
-      passwordInput.placeholder = "パスワードが違います";
-      showError(response.status === 429 ? "試行回数が多すぎます。しばらく待ってください" : `ログインに失敗しました (${response.status})`);
-      return;
-    }
-    loginOverlay.hidden = true;
-    passwordInput.value = "";
-    await startSync();
-  } catch {
-    passwordInput.placeholder = "接続できません";
-    showError("サーバーに接続できません");
-  }
 });
 
 scrollToBottom();

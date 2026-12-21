@@ -278,8 +278,7 @@ body {
 }
 
 .icon-button,
-.send-button,
-.login-card button {
+.send-button {
   border: 0;
   border-radius: 10px;
   background: var(--panel-strong);
@@ -305,8 +304,7 @@ body {
 }
 
 .icon-button:disabled,
-.send-button:disabled,
-.login-card button:disabled {
+.send-button:disabled {
   opacity: 0.45;
 }
 
@@ -324,56 +322,9 @@ body {
   resize: none;
 }
 
-.composer textarea:focus,
-.login-card input:focus {
+.composer textarea:focus {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
-}
-
-.login {
-  position: fixed;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgba(9, 11, 15, 0.82);
-  backdrop-filter: blur(6px);
-}
-
-.login[hidden] {
-  display: none;
-}
-
-.login-card {
-  width: min(100%, 340px);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 22px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--panel);
-}
-
-.login-card h2 {
-  margin: 0 0 4px;
-  font-size: 17px;
-}
-
-.login-card input {
-  padding: 11px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-}
-
-.login-card button {
-  padding: 11px 12px;
-  background: var(--accent);
-  color: #fff;
-  font-weight: 650;
 }
 
 @media (min-width: 720px) {

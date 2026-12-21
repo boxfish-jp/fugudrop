@@ -6,7 +6,7 @@ import { request as httpRequest, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { onTestFinished, test, vi } from "vitest";
+import { onTestFinished, test } from "vitest";
 import { readConfig, type Config } from "../config.js";
 import { MAX_JSON_BYTES, MAX_PAGE_BYTES, MAX_TEXT_BYTES } from "../limits.js";
 import { LocalObjectStore } from "../object_store.js";
@@ -30,11 +30,8 @@ const testConfig = (dataDir: string, overrides: Partial<Config> = {}): Config =>
   port: 0,
   host: "127.0.0.1",
   dataDir,
-  sharePassword: null,
-  apiToken: null,
   maxUploadBytes: 1024 * 1024,
   retentionDays: 0,
-  trustProxy: false,
   s3: null,
   ...overrides,
 });
@@ -102,13 +99,6 @@ const uploadFile = async (baseUrl: string, name: string, body: Uint8Array, mime:
   assert.equal(response.status, 201);
   return (await response.json()) as Message;
 };
-
-const login = (baseUrl: string, password: string, headers: Record<string, string> = {}): Promise<Response> =>
-  fetch(`${baseUrl}/api/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...headers },
-    body: JSON.stringify({ password }),
-  });
 
 const waitFor = async (check: () => Promise<boolean>, timeoutMs = 3000): Promise<void> => {
   const deadline = Date.now() + timeoutMs;
@@ -302,77 +292,6 @@ test("サイズ上限を超えたアップロードは413で残骸を残さな�
   const listed = await fetch(`${app.baseUrl}/api/messages`);
   const data = (await listed.json()) as { messages: Message[] };
   assert.equal(data.messages.length, 0);
-});
-
-test("パスワードありでは未認証が401でログイン後に200になる", async () => {
-  const app = await startApp({ sharePassword: "secret", trustProxy: true });
-
-  const unauthorized = await fetch(`${app.baseUrl}/api/messages`);
-  assert.equal(unauthorized.status, 401);
-
-  assert.equal((await login(app.baseUrl, "wrong")).status, 401);
-
-  const loginResponse = await login(app.baseUrl, "secret", { "X-Forwarded-Proto": "https" });
-  assert.equal(loginResponse.status, 200);
-  const setCookie = loginResponse.headers.get("set-cookie") ?? "";
-  assert.match(setCookie, /HttpOnly/);
-  assert.match(setCookie, /SameSite=Lax/);
-  assert.match(setCookie, /Secure/);
-  const cookie = setCookie.split(";")[0] ?? "";
-
-  const authorized = await fetch(`${app.baseUrl}/api/messages`, { headers: { Cookie: cookie } });
-  assert.equal(authorized.status, 200);
-});
-
-test("API_TOKENがあればBearerでも認証できる", async () => {
-  const app = await startApp({ sharePassword: "secret", apiToken: "token-123" });
-  assert.equal((await fetch(`${app.baseUrl}/api/messages`)).status, 401);
-  assert.equal(
-    (await fetch(`${app.baseUrl}/api/messages`, { headers: { Authorization: "Bearer token-123" } })).status,
-    200,
-  );
-  assert.equal(
-    (await fetch(`${app.baseUrl}/api/messages`, { headers: { Authorization: "Bearer wrong" } })).status,
-    401,
-  );
-  assert.equal(
-    (await fetch(`${app.baseUrl}/api/messages`, { headers: { Authorization: "bearer token-123" } })).status,
-    200,
-  );
-});
-
-test("パスワードの失敗が続くと429を返す", async () => {
-  const app = await startApp({ sharePassword: "secret" });
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const forwardedFor = { "X-Forwarded-For": `10.0.0.${attempt}` };
-    assert.equal((await login(app.baseUrl, "wrong", forwardedFor)).status, 401);
-  }
-  const blocked = await login(app.baseUrl, "secret", { "X-Forwarded-For": "10.0.0.99" });
-  assert.equal(blocked.status, 429);
-  assert.ok(blocked.headers.get("retry-after"));
-});
-
-test("TRUST_PROXYがfalseならX-Forwarded-Protoを無視する", async () => {
-  const app = await startApp({ sharePassword: "secret" });
-  const response = await login(app.baseUrl, "secret", { "X-Forwarded-Proto": "https" });
-  assert.equal(response.status, 200);
-  assert.doesNotMatch(response.headers.get("set-cookie") ?? "", /Secure/);
-});
-
-test("TRUST_PROXY時は右端のIPごとに制限し期限で解除する", { timeout: 10_000 }, async () => {
-  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
-  onTestFinished(() => {
-    vi.useRealTimers();
-  });
-  const app = await startApp({ sharePassword: "secret", trustProxy: true });
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const forwardedFor = { "X-Forwarded-For": `203.0.113.9, 198.51.100.1` };
-    assert.equal((await login(app.baseUrl, "wrong", forwardedFor)).status, 401);
-  }
-  assert.equal((await login(app.baseUrl, "secret", { "X-Forwarded-For": "198.51.100.1" })).status, 429);
-  assert.equal((await login(app.baseUrl, "secret", { "X-Forwarded-For": "203.0.113.9" })).status, 200);
-  vi.setSystemTime(Date.now() + 31_000);
-  assert.equal((await login(app.baseUrl, "secret", { "X-Forwarded-For": "198.51.100.1" })).status, 200);
 });
 
 test("ファイル名にパスやbidi制御文字が含まれてもdata/filesの外に出ない", async () => {
@@ -801,12 +720,6 @@ test("未知のパスは404を返す", async () => {
   assert.equal(await response.text(), "not found");
 });
 
-test("パスワードありではファイル配信も401になる", async () => {
-  const app = await startApp({ sharePassword: "secret" });
-  const response = await fetch(`${app.baseUrl}/files/00000000-0000-0000-0000-000000000000`);
-  assert.equal(response.status, 401);
-});
-
 test("HEAD /api/eventsは購読を残さない", async () => {
   const app = await startApp();
   const response = await fetch(`${app.baseUrl}/api/events`, { method: "HEAD" });
@@ -816,35 +729,6 @@ test("HEAD /api/eventsは購読を残さない", async () => {
   assert.equal(app.storage.listenerCount(), 0);
   await postText(app.baseUrl, "after-head");
   assert.equal(app.storage.listenerCount(), 0);
-});
-
-test("GET /api/loginは認証を要求する", async () => {
-  const app = await startApp({ sharePassword: "secret" });
-  const response = await fetch(`${app.baseUrl}/api/login`);
-  assert.equal(response.status, 401);
-});
-
-test("制限中は大きい本文でも429を返す", async () => {
-  const app = await startApp({ sharePassword: "secret" });
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    assert.equal((await login(app.baseUrl, "wrong")).status, 401);
-  }
-  const response = await fetch(`${app.baseUrl}/api/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ password: "x".repeat(5000) }),
-  });
-  assert.equal(response.status, 429);
-});
-
-test("パスワード未設定なら大きい本文でも200を返す", async () => {
-  const app = await startApp();
-  const response = await fetch(`${app.baseUrl}/api/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ password: "x".repeat(5000) }),
-  });
-  assert.equal(response.status, 200);
 });
 
 test("HEAD /api/messagesはGETと同じヘッダーで空の本文を返す", async () => {
