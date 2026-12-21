@@ -4,7 +4,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import { onTestFinished, test } from "vitest";
 import type { Config } from "../config.js";
 import type { FileMeta, Message } from "../protocol.js";
 import { startChatServer, type RunningServer } from "../server.js";
@@ -286,12 +286,12 @@ const waitFor = async (check: () => Promise<boolean>, timeoutMs = 3000): Promise
   throw new Error("timed out waiting for condition");
 };
 
-test("テキストをS3に保存してGETで取得できる", async (t) => {
+test("テキストをS3に保存してGETで取得できる", async () => {
   const mock = new S3Mock();
   await mock.start();
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
   const running = await startWithMock(dataDir, mock);
-  t.after(async () => {
+  onTestFinished(async () => {
     await running.close();
     await rm(dataDir, { recursive: true, force: true });
     await mock.stop();
@@ -308,12 +308,12 @@ test("テキストをS3に保存してGETで取得できる", async (t) => {
   assert.equal(data.lastId, 1);
 });
 
-test("S3のファイルをRangeで取得できる", async (t) => {
+test("S3のファイルをRangeで取得できる", async () => {
   const mock = new S3Mock();
   await mock.start();
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
   const running = await startWithMock(dataDir, mock);
-  t.after(async () => {
+  onTestFinished(async () => {
     await running.close();
     await rm(dataDir, { recursive: true, force: true });
     await mock.stop();
@@ -358,11 +358,11 @@ test("S3のファイルをRangeで取得できる", async (t) => {
   assert.equal(invalid.headers.get("content-range"), `bytes */${payload.length}`);
 });
 
-test("S3モードでも再起動相当で履歴とlastIdを復元する", async (t) => {
+test("S3モードでも再起動相当で履歴とlastIdを復元する", async () => {
   const mock = new S3Mock();
   await mock.start();
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
-  t.after(async () => {
+  onTestFinished(async () => {
     await rm(dataDir, { recursive: true, force: true });
     await mock.stop();
   });
@@ -390,11 +390,11 @@ test("S3モードでも再起動相当で履歴とlastIdを復元する", async 
   }
 });
 
-test("prune後もS3モードでidを再利用しない", async (t) => {
+test("prune後もS3モードでidを再利用しない", async () => {
   const mock = new S3Mock();
   await mock.start();
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
-  t.after(async () => {
+  onTestFinished(async () => {
     await rm(dataDir, { recursive: true, force: true });
     await mock.stop();
   });
@@ -419,7 +419,7 @@ test("prune後もS3モードでidを再利用しない", async (t) => {
   }
 });
 
-test("壊れたメッセージオブジェクトをスキップする", async (t) => {
+test("壊れたメッセージオブジェクトをスキップする", async () => {
   const mock = new S3Mock();
   await mock.start();
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
@@ -434,7 +434,7 @@ test("壊れたメッセージオブジェクトをスキップする", async (t
   });
 
   const running = await startWithMock(dataDir, mock);
-  t.after(async () => {
+  onTestFinished(async () => {
     await running.close();
     await rm(dataDir, { recursive: true, force: true });
     await mock.stop();
@@ -449,7 +449,7 @@ test("壊れたメッセージオブジェクトをスキップする", async (t
   assert.equal(data.lastId, 3);
 });
 
-test("参照されない古いファイルだけを起動時に削除する", async (t) => {
+test("参照されない古いファイルだけを起動時に削除する", async () => {
   const mock = new S3Mock();
   await mock.start();
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
@@ -473,7 +473,7 @@ test("参照されない古いファイルだけを起動時に削除する", as
   });
 
   const running = await startWithMock(dataDir, mock);
-  t.after(async () => {
+  onTestFinished(async () => {
     await running.close();
     await rm(dataDir, { recursive: true, force: true });
     await mock.stop();
@@ -487,12 +487,12 @@ test("参照されない古いファイルだけを起動時に削除する", as
   assert.equal(await response.text(), "keep");
 });
 
-test("S3モードでも上限超過と中断で一時ファイルを残さない", async (t) => {
+test("S3モードでも上限超過と中断で一時ファイルを残さない", async () => {
   const mock = new S3Mock();
   await mock.start();
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
   const running = await startWithMock(dataDir, mock, { maxUploadBytes: 64 * 1024 });
-  t.after(async () => {
+  onTestFinished(async () => {
     await running.close();
     await rm(dataDir, { recursive: true, force: true });
     await mock.stop();
@@ -526,7 +526,7 @@ test("S3モードでも上限超過と中断で一時ファイルを残さない
   );
 });
 
-test("ListObjectsV2のページングを越えて履歴を読む", async (t) => {
+test("ListObjectsV2のページングを越えて履歴を読む", async () => {
   const mock = new S3Mock();
   await mock.start();
   mock.pageSize = 2;
@@ -539,7 +539,7 @@ test("ListObjectsV2のページングを越えて履歴を読む", async (t) => 
     });
   }
   const running = await startWithMock(dataDir, mock);
-  t.after(async () => {
+  onTestFinished(async () => {
     await running.close();
     await rm(dataDir, { recursive: true, force: true });
     await mock.stop();
@@ -554,7 +554,7 @@ test("ListObjectsV2のページングを越えて履歴を読む", async (t) => 
   assert.equal(data.lastId, 5);
 });
 
-test("S3にファイル本体がない場合は404を返し削除も失敗しない", async (t) => {
+test("S3にファイル本体がない場合は404を返し削除も失敗しない", async () => {
   const mock = new S3Mock();
   await mock.start();
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
@@ -570,7 +570,7 @@ test("S3にファイル本体がない場合は404を返し削除も失敗しな
     contentType: "application/json",
   });
   const running = await startWithMock(dataDir, mock);
-  t.after(async () => {
+  onTestFinished(async () => {
     await running.close();
     await rm(dataDir, { recursive: true, force: true });
     await mock.stop();
@@ -582,13 +582,13 @@ test("S3にファイル本体がない場合は404を返し削除も失敗しな
   await running.storage.discardFile(stored);
 });
 
-test("S3へのメッセージ保存に失敗したらメモリに残さない", async (t) => {
+test("S3へのメッセージ保存に失敗したらメモリに残さない", async () => {
   const mock = new S3Mock();
   await mock.start();
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
   mock.failedPuts.add("share-chat/messages/000000000001.json");
   const running = await startWithMock(dataDir, mock);
-  t.after(async () => {
+  onTestFinished(async () => {
     await running.close();
     await rm(dataDir, { recursive: true, force: true });
     await mock.stop();
@@ -602,12 +602,12 @@ test("S3へのメッセージ保存に失敗したらメモリに残さない", 
   assert.equal((await running.storage.addText("next")).id, 1);
 });
 
-test("lastIdはメッセージの配信準備ができてから進む", async (t) => {
+test("lastIdはメッセージの配信準備ができてから進む", async () => {
   const mock = new S3Mock();
   await mock.start();
   const dataDir = await mkdtemp(join(tmpdir(), "share-chat-s3-"));
   const running = await startWithMock(dataDir, mock);
-  t.after(async () => {
+  onTestFinished(async () => {
     await running.close();
     await rm(dataDir, { recursive: true, force: true });
     await mock.stop();
