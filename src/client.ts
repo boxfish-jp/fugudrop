@@ -1,6 +1,6 @@
-import { MAX_TEXT_BYTES } from "./limits.js";
+import { MAX_TEXT_BYTES, MAX_TEXT_PREVIEW_BYTES } from "./limits.js";
 import { parseMessage, parseMessageJson, type FileMeta, type Message } from "./protocol.js";
-import { pastedFileName, textByteLength } from "./text_transfer.js";
+import { decodeTextPrefix, isPreviewableText, pastedFileName, textByteLength } from "./text_transfer.js";
 
 const SAFE_IMAGE = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]);
 const SAFE_VIDEO = new Set(["video/mp4", "video/webm", "video/ogg"]);
@@ -115,6 +115,62 @@ const renderMedia = (file: FileMeta): HTMLElement | null => {
   return null;
 };
 
+const readTextPrefix = async (url: string, maxBytes: number): Promise<Uint8Array> => {
+  const response = await fetch(url, { headers: { Range: `bytes=0-${maxBytes - 1}` } });
+  if (!response.ok) throw new Error(`preview failed: ${response.status}`);
+  const reader = response.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (total < maxBytes) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const chunk = value.subarray(0, maxBytes - total);
+    chunks.push(chunk);
+    total += chunk.length;
+  }
+  await reader.cancel().catch(() => undefined);
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return merged;
+};
+
+const renderTextPreview = (file: FileMeta): HTMLElement => {
+  const details = document.createElement("details");
+  details.className = "preview";
+  const summary = document.createElement("summary");
+  summary.textContent = "プレビュー";
+  const pre = document.createElement("pre");
+  pre.className = "preview-text";
+  details.append(summary, pre);
+  let status: "idle" | "loading" | "done" = "idle";
+  details.addEventListener("toggle", () => {
+    if (!details.open || status !== "idle") return;
+    status = "loading";
+    void (async () => {
+      try {
+        const bytes = file.size === 0 ? new Uint8Array() : await readTextPrefix(fileUrl(file), MAX_TEXT_PREVIEW_BYTES);
+        pre.textContent = decodeTextPrefix(bytes, MAX_TEXT_PREVIEW_BYTES);
+        if (file.size > MAX_TEXT_PREVIEW_BYTES) {
+          const note = document.createElement("p");
+          note.className = "preview-note";
+          note.textContent = "先頭 100 KB を表示。全文はダウンロード";
+          details.append(note);
+        }
+        status = "done";
+      } catch {
+        pre.textContent = "プレビューを取得できませんでした";
+        status = "idle";
+      }
+    })();
+  });
+  return details;
+};
+
 const renderFile = (file: FileMeta): HTMLElement => {
   const wrapper = document.createElement("div");
   wrapper.className = "file";
@@ -126,6 +182,7 @@ const renderFile = (file: FileMeta): HTMLElement => {
   card.download = file.name;
   card.textContent = `${file.name} · ${formatSize(file.size)}`;
   wrapper.append(card);
+  if (isPreviewableText(file.mime)) wrapper.append(renderTextPreview(file));
   return wrapper;
 };
 
