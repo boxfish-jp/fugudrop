@@ -1,6 +1,6 @@
 {
-  "name": "Share Chat",
-  "short_name": "Share Chat",
+  "name": "Fugudrop",
+  "short_name": "Fugudrop",
   "description": "アカウント不要の1ルーム共有チャット",
   "start_url": "/",
   "scope": "/",

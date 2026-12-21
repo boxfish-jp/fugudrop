@@ -68,7 +68,7 @@ export const registerFileRoutes = (app: Hono<AppEnv>, storage: Storage, config: 
       file = await storage.saveUpload(c.env.incoming, name, contentType, config.maxUploadBytes);
     } catch (error) {
       if (error instanceof UploadTooLargeError) return sendJson(413, { error: "file too large" });
-      process.stderr.write(`share-chat: upload failed: ${String(error)}\n`);
+      process.stderr.write(`fugudrop: upload failed: ${String(error)}\n`);
       return sendJson(500, { error: "upload failed" });
     }
 
@@ -77,7 +77,7 @@ export const registerFileRoutes = (app: Hono<AppEnv>, storage: Storage, config: 
       message = await storage.addFile(file);
     } catch (error) {
       await storage.discardFile(file.stored);
-      process.stderr.write(`share-chat: upload failed: ${String(error)}\n`);
+      process.stderr.write(`fugudrop: upload failed: ${String(error)}\n`);
       return sendJson(500, { error: "upload failed" });
     }
     return sendJson(201, message);

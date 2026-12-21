@@ -65,7 +65,7 @@ export const readConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
             endpoint: optional(env.S3_ENDPOINT),
             region: optional(env.S3_REGION) ?? "us-east-1",
             bucket,
-            prefix: env.S3_PREFIX ?? "share-chat/",
+            prefix: env.S3_PREFIX ?? "fugudrop/",
             ...credentials,
             forcePathStyle: env.S3_FORCE_PATH_STYLE !== "false",
           },

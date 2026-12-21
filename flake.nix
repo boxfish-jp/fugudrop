@@ -1,5 +1,5 @@
 {
-  description = "Share Chat - a one-room, account-free chat for sharing text and files between devices";
+  description = "Fugudrop - a one-room, account-free chat for sharing text and files between devices";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

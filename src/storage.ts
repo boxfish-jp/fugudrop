@@ -91,11 +91,11 @@ export class Storage {
         slice.map(async (object) => {
           const stored = await this._store.get(object.key);
           if (!stored) {
-            process.stderr.write(`share-chat: missing message object: ${object.key}\n`);
+            process.stderr.write(`fugudrop: missing message object: ${object.key}\n`);
             return null;
           }
           const message = parseMessageJson(await readText(stored.body));
-          if (!message) process.stderr.write(`share-chat: skipping an unreadable message object: ${object.key}\n`);
+          if (!message) process.stderr.write(`fugudrop: skipping an unreadable message object: ${object.key}\n`);
           return message;
         }),
       );
@@ -117,7 +117,7 @@ export class Storage {
     this._lastId = Math.max(persisted, maxId);
     if (this._lastId > persisted) {
       await this._writeWatermark(this._lastId).catch((error: unknown) => {
-        process.stderr.write(`share-chat: failed to persist last-id: ${String(error)}\n`);
+        process.stderr.write(`fugudrop: failed to persist last-id: ${String(error)}\n`);
       });
     }
 
@@ -130,7 +130,7 @@ export class Storage {
         if (referenced.has(object.key.slice(FILE_PREFIX.length))) continue;
         if (object.lastModified === undefined || object.lastModified.getTime() > cutoff) continue;
         await this._store.delete(object.key).catch((error: unknown) => {
-          process.stderr.write(`share-chat: failed to remove orphan file: ${String(error)}\n`);
+          process.stderr.write(`fugudrop: failed to remove orphan file: ${String(error)}\n`);
         });
       }
     }
@@ -227,7 +227,7 @@ export class Storage {
           if (message.kind === "file") await this._store.delete(fileKey(message.file.stored));
           removed.push(message);
         } catch (error) {
-          process.stderr.write(`share-chat: failed to prune message ${message.id}: ${String(error)}\n`);
+          process.stderr.write(`fugudrop: failed to prune message ${message.id}: ${String(error)}\n`);
         }
       }
       if (removed.length === 0) return;
@@ -343,7 +343,7 @@ export class Storage {
       this._messages.push(message);
       this._lastId = id;
       await this._writeWatermark(id).catch((error: unknown) => {
-        process.stderr.write(`share-chat: failed to persist last-id: ${String(error)}\n`);
+        process.stderr.write(`fugudrop: failed to persist last-id: ${String(error)}\n`);
       });
       this._emit({ type: "message", message });
       return message;
@@ -368,7 +368,7 @@ export class Storage {
       try {
         listener(event);
       } catch (error) {
-        process.stderr.write(`share-chat: storage listener failed: ${String(error)}\n`);
+        process.stderr.write(`fugudrop: storage listener failed: ${String(error)}\n`);
       }
     }
   }

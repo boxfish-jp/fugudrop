@@ -68,7 +68,7 @@ const startAt = async (dataDir: string, overrides: Partial<Config> = {}): Promis
 };
 
 const startApp = async (overrides: Partial<Config> = {}): Promise<TestApp> =>
-  startAt(await mkdtemp(join(tmpdir(), "share-chat-")), overrides);
+  startAt(await mkdtemp(join(tmpdir(), "fugudrop-")), overrides);
 
 const textOf = (message: Message): string => {
   if (message.kind !== "text") throw new Error("expected a text message");
@@ -324,7 +324,7 @@ test("不正なRangeは416を返す", async () => {
 });
 
 test("再起動すると履歴とlastIdを復元する", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
   try {
     const config = testConfig(dataDir);
     const first = await startChatServer(config);
@@ -361,7 +361,7 @@ test("再起動すると履歴とlastIdを復元する", async () => {
 });
 
 test("壊れたオブジェクトを読み飛ばし重複idは先のオブジェクトを残して昇順に並べる", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
   const validFirst: Message = { id: 3, ts: Date.now(), kind: "text", text: "first" };
   const validSecond: Message = { id: 1, ts: Date.now(), kind: "text", text: "second" };
   const duplicate: Message = { id: 3, ts: Date.now(), kind: "text", text: "later" };
@@ -384,7 +384,7 @@ test("壊れたオブジェクトを読み飛ばし重複idは先のオブジェ
 });
 
 test("last-idがメッセージ最大idより大きければ次はその続きから採番する", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
   await writeMessageObject(dataDir, { id: 4, ts: Date.now(), kind: "text", text: "kept" });
   await writeFile(join(dataDir, "last-id"), "10\n");
 
@@ -400,7 +400,7 @@ test("last-idがメッセージ最大idより大きければ次はその続き�
 });
 
 test("prune後の再起動でもidを再利用しない", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
   try {
     const old: Message = { id: 7, ts: Date.now() - 10 * 86_400_000, kind: "text", text: "old" };
     await writeMessageObject(dataDir, old);
@@ -429,7 +429,7 @@ test("prune後の再起動でもidを再利用しない", async () => {
 });
 
 test("pruneとaddが同時に走っても新着を消さない", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
   const filesDir = join(dataDir, "files");
   await mkdir(filesDir, { recursive: true });
   const stored = randomUUID();
@@ -484,7 +484,7 @@ test("中断したアップロードは一時ファイルを残さない", async
 });
 
 test("起動時に残った一時ファイルを削除する", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
   await mkdir(join(dataDir, "tmp"), { recursive: true });
   await writeFile(join(dataDir, "tmp", "leftover.part"), "x");
 
@@ -494,7 +494,7 @@ test("起動時に残った一時ファイルを削除する", async () => {
 });
 
 test("壊れたメッセージがあると孤児掃除をしない", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
   const filesDir = join(dataDir, "files");
   await mkdir(filesDir, { recursive: true });
   const referenced = randomUUID();
@@ -515,7 +515,7 @@ test("壊れたメッセージがあると孤児掃除をしない", async () =>
 });
 
 test("孤児掃除は古い未参照ファイルだけを消す", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
   const filesDir = join(dataDir, "files");
   await mkdir(filesDir, { recursive: true });
   const oldOrphan = randomUUID();
@@ -531,7 +531,7 @@ test("孤児掃除は古い未参照ファイルだけを消す", async () => {
 });
 
 test("initを二度呼んでも状態を二重に読み込まない", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
   try {
     const storage = createStorage(dataDir);
     await storage.init();
@@ -611,7 +611,7 @@ test("addFileに失敗したアップロードは保存ファイルを残さな�
 });
 
 test("closeは進行中のアップロードを待つ", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "share-chat-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "fugudrop-"));
   try {
     const storage = createStorage(dataDir);
     await storage.init();
