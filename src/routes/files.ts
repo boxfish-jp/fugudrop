@@ -1,11 +1,12 @@
 import { Readable } from "node:stream";
-import type { Hono } from "hono";
+import { z, type OpenAPIHono } from "@hono/zod-openapi";
 import type { Config } from "../config.js";
 import type { AppEnv } from "../http/env.js";
 import { parseRange } from "../http/range.js";
 import { sendJson, sendText } from "../http/response.js";
 import { InvalidRangeError } from "../object_store.js";
 import type { FileMeta, Message } from "../protocol.js";
+import { ErrorSchema, MessageSchema } from "../schemas.js";
 import { Storage, UploadTooLargeError } from "../storage.js";
 
 const INLINE_MIMES = new Set([
@@ -54,7 +55,7 @@ const invalidRange = (size: number): Response =>
     },
   });
 
-export const registerFileRoutes = (app: Hono<AppEnv>, storage: Storage, config: Config): void => {
+export const registerFileRoutes = (app: OpenAPIHono<AppEnv>, storage: Storage, config: Config): void => {
   app.put("/api/files", async (c) => {
     const name = c.req.query("name") ?? "file";
     const contentType = c.req.header("content-type");
@@ -118,5 +119,46 @@ export const registerFileRoutes = (app: Hono<AppEnv>, storage: Storage, config: 
       if (error instanceof InvalidRangeError) return invalidRange(error.size);
       throw error;
     }
+  });
+
+  app.openAPIRegistry.registerPath({
+    method: "put",
+    path: "/api/files",
+    summary: "Upload a file",
+    request: {
+      query: z.object({ name: z.string().optional() }),
+    },
+    responses: {
+      201: {
+        description: "The created file message",
+        content: { "application/json": { schema: MessageSchema } },
+      },
+      413: {
+        description: "File too large",
+        content: { "application/json": { schema: ErrorSchema } },
+      },
+      500: {
+        description: "Upload failed",
+        content: { "application/json": { schema: ErrorSchema } },
+      },
+    },
+  });
+
+  app.openAPIRegistry.registerPath({
+    method: "get",
+    path: "/files/{stored}",
+    summary: "Download a file",
+    request: {
+      params: z.object({ stored: z.string() }),
+    },
+    responses: {
+      200: {
+        description: "The file content",
+        content: { "application/octet-stream": { schema: z.string().openapi({ format: "binary" }) } },
+      },
+      206: { description: "Partial file content" },
+      404: { description: "Not found" },
+      416: { description: "Range not satisfiable" },
+    },
   });
 };

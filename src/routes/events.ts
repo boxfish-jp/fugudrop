@@ -1,4 +1,4 @@
-import type { Hono } from "hono";
+import { z, type OpenAPIHono } from "@hono/zod-openapi";
 import { streamSSE } from "hono/streaming";
 import type { AppEnv } from "../http/env.js";
 import type { Storage } from "../storage.js";
@@ -13,7 +13,7 @@ const SSE_HEADERS = {
   "X-Content-Type-Options": "nosniff",
 };
 
-export const registerEventRoutes = (app: Hono<AppEnv>, storage: Storage): void => {
+export const registerEventRoutes = (app: OpenAPIHono<AppEnv>, storage: Storage): void => {
   app.get("/api/events", (c) => {
     if (c.req.method === "HEAD") return new Response(null, { status: 200, headers: SSE_HEADERS });
 
@@ -43,5 +43,17 @@ export const registerEventRoutes = (app: Hono<AppEnv>, storage: Storage): void =
 
     for (const [name, value] of Object.entries(SSE_HEADERS)) response.headers.set(name, value);
     return response;
+  });
+
+  app.openAPIRegistry.registerPath({
+    method: "get",
+    path: "/api/events",
+    summary: "Subscribe to server-sent events",
+    responses: {
+      200: {
+        description: "Message and refresh events",
+        content: { "text/event-stream": { schema: z.string() } },
+      },
+    },
   });
 };
