@@ -1,4 +1,5 @@
 import { MAX_TEXT_CHARS, MAX_TEXT_PREVIEW_BYTES } from "./limits.js";
+import { splitLinks } from "./linkify.js";
 import { type FileMeta, type Message, parseMessage, parseMessageJson } from "./protocol.js";
 import {
   decodeTextPrefix,
@@ -193,6 +194,23 @@ const renderFile = (file: FileMeta): HTMLElement => {
   return wrapper;
 };
 
+const setLinkedText = (element: HTMLElement, value: string): void => {
+  const fragment = document.createDocumentFragment();
+  for (const segment of splitLinks(value)) {
+    if (segment.kind === "text") {
+      fragment.append(document.createTextNode(segment.text));
+      continue;
+    }
+    const link = document.createElement("a");
+    link.href = segment.href;
+    link.textContent = segment.label;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    fragment.append(link);
+  }
+  element.replaceChildren(fragment);
+};
+
 const renderMessage = (message: Message): HTMLElement => {
   const row = document.createElement("article");
   row.className = "message";
@@ -202,7 +220,7 @@ const renderMessage = (message: Message): HTMLElement => {
     const folded = foldTextLines(message.text, COLLAPSED_LINES);
     const text = document.createElement("div");
     text.className = "text";
-    text.textContent = folded?.head ?? message.text;
+    setLinkedText(text, folded?.head ?? message.text);
     content.append(text);
     if (folded) {
       const toggle = document.createElement("button");
@@ -212,7 +230,7 @@ const renderMessage = (message: Message): HTMLElement => {
       toggle.textContent = `もっと見る（残り ${folded.hiddenLines} 行）`;
       toggle.addEventListener("click", () => {
         const expanded = toggle.getAttribute("aria-expanded") === "true";
-        text.textContent = expanded ? folded.head : message.text;
+        setLinkedText(text, expanded ? folded.head : message.text);
         toggle.setAttribute("aria-expanded", String(!expanded));
         toggle.textContent = expanded ? `もっと見る（残り ${folded.hiddenLines} 行）` : "折りたたむ";
       });

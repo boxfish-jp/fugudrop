@@ -112,6 +112,12 @@ body {
   font-size: 15px;
 }
 
+.text a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .text-toggle {
   display: block;
   margin-top: 6px;
