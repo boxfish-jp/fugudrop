@@ -1,13 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import {
-  decodeTextPrefix,
-  exceedsTextChars,
-  foldTextLines,
-  isPreviewableText,
-  pastedFileName,
-  textByteLength,
-} from "../text_transfer.js";
+import { decodeTextPrefix, exceedsTextChars, foldTextLines, pastedFileName, textByteLength } from "../text_transfer.js";
 
 const numberedLines = (count: number): string =>
   Array.from({ length: count }, (_, index) => `line ${index + 1}`).join("\n");
@@ -35,17 +28,6 @@ test("exceedsTextCharsはコードポイント数が上限を超えるとtrueを
 test("pastedFileNameはローカル時刻からミリ秒付きのtxt名を作る", () => {
   assert.equal(pastedFileName(new Date(2026, 11, 21, 13, 5, 9, 123)), "pasted-20261221-130509-123.txt");
   assert.equal(pastedFileName(new Date(2026, 0, 2, 3, 4, 5, 7)), "pasted-20260102-030405-007.txt");
-});
-
-test("isPreviewableTextはテキスト系のMIMEだけtrueを返す", () => {
-  assert.equal(isPreviewableText("text/plain"), true);
-  assert.equal(isPreviewableText("text/markdown"), true);
-  assert.equal(isPreviewableText("application/json"), true);
-  assert.equal(isPreviewableText("application/xml"), true);
-  assert.equal(isPreviewableText("application/yaml"), true);
-  assert.equal(isPreviewableText("application/ld+json"), true);
-  assert.equal(isPreviewableText("image/png"), false);
-  assert.equal(isPreviewableText("application/octet-stream"), false);
 });
 
 test("decodeTextPrefixは指定バイト数で切り詰め不完全な文字を捨てる", () => {

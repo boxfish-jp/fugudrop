@@ -9,20 +9,6 @@ export const exceedsTextChars = (text: string, limit: number): boolean => {
   return false;
 };
 
-const PREVIEWABLE_APPLICATION_MIMES = new Set([
-  "application/json",
-  "application/xml",
-  "application/yaml",
-  "application/x-yaml",
-  "application/toml",
-]);
-
-export const isPreviewableText = (mime: string): boolean =>
-  mime.startsWith("text/") ||
-  PREVIEWABLE_APPLICATION_MIMES.has(mime) ||
-  mime.endsWith("+json") ||
-  mime.endsWith("+xml");
-
 export const decodeTextPrefix = (bytes: Uint8Array, maxBytes: number): string =>
   new TextDecoder("utf-8").decode(bytes.subarray(0, maxBytes), { stream: true });
 
