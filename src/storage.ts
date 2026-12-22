@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, readdir, unlink } from "node:fs/promises";
+import { mkdir, open, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { MAX_PAGE_BYTES } from "./limits.js";
+import { needsTextInspection, resolveMime, sanitizeMime, TEXT_SNIFF_BYTES } from "./mime.js";
 import type { GetResult, HeadResult, ObjectStore } from "./object_store.js";
 import { type FileMeta, type Message, parseMessageJson } from "./protocol.js";
 
@@ -52,9 +53,15 @@ const sanitizeName = (raw: string): string => {
   return Array.from(base).slice(0, 200).join("");
 };
 
-const sanitizeMime = (raw: string | undefined): string => {
-  const value = (raw ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
-  return /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(value) ? value : "application/octet-stream";
+const readHead = async (path: string): Promise<Uint8Array> => {
+  const handle = await open(path, "r");
+  try {
+    const buffer = Buffer.alloc(TEXT_SNIFF_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, TEXT_SNIFF_BYTES, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
 };
 
 const readText = async (stream: Readable): Promise<string> => {
@@ -255,14 +262,16 @@ export class Storage {
   ): Promise<FileMeta> {
     const stored = randomUUID();
     const temporary = join(this._tempDir, `${stored}.part`);
-    const mime = sanitizeMime(rawMime);
     const size = await this._writeTemporary(input, temporary, maxBytes);
     try {
+      const mime = needsTextInspection(rawMime)
+        ? resolveMime(rawMime, await readHead(temporary))
+        : sanitizeMime(rawMime);
       await this._store.put(fileKey(stored), createReadStream(temporary), { contentType: mime, size });
+      return { name: sanitizeName(rawName), stored, size, mime };
     } finally {
       await unlink(temporary).catch(() => undefined);
     }
-    return { name: sanitizeName(rawName), stored, size, mime };
   }
 
   private async _writeTemporary(input: Readable, path: string, maxBytes: number): Promise<number> {

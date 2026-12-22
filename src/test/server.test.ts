@@ -110,10 +110,10 @@ const postText = async (baseUrl: string, text: string): Promise<Message> => {
   return (await response.json()) as Message;
 };
 
-const uploadFile = async (baseUrl: string, name: string, body: Uint8Array, mime: string): Promise<Message> => {
+const uploadFile = async (baseUrl: string, name: string, body: Uint8Array, mime?: string): Promise<Message> => {
   const response = await fetch(`${baseUrl}/api/files?name=${encodeURIComponent(name)}`, {
     method: "PUT",
-    headers: { "Content-Type": mime },
+    headers: mime === undefined ? {} : { "Content-Type": mime },
     body: body as unknown as BodyInit,
   });
   assert.equal(response.status, 201);
@@ -289,6 +289,61 @@ test("ファイルをアップロードすると内容を取得できRangeで206
   assert.equal(pageHead.status, 200);
   assert.match(pageHead.headers.get("content-type") ?? "", /^text\/html/);
   assert.equal(await pageHead.text(), "");
+});
+
+test("動画とテキストはinlineで返しHTMLはソースとして返す", async () => {
+  const app = await startApp();
+  const mov = fileOf(await uploadFile(app.baseUrl, "clip.mov", Buffer.from("movie"), "video/quicktime"));
+  const movResponse = await fetch(`${app.baseUrl}/files/${mov.stored}`);
+  assert.equal(movResponse.headers.get("content-type"), "video/quicktime");
+  assert.match(movResponse.headers.get("content-disposition") ?? "", /^inline;/);
+  assert.equal(movResponse.headers.get("x-content-type-options"), "nosniff");
+
+  const markdown = fileOf(await uploadFile(app.baseUrl, "note.md", Buffer.from("# title"), "text/markdown"));
+  const markdownResponse = await fetch(`${app.baseUrl}/files/${markdown.stored}`);
+  assert.equal(markdownResponse.headers.get("content-type"), "text/markdown; charset=utf-8");
+  assert.match(markdownResponse.headers.get("content-disposition") ?? "", /^inline;/);
+
+  const htmlBody = "<script>alert(1)</script>";
+  const html = fileOf(await uploadFile(app.baseUrl, "page.html", Buffer.from(htmlBody), "text/html"));
+  const htmlResponse = await fetch(`${app.baseUrl}/files/${html.stored}`);
+  assert.equal(htmlResponse.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.match(htmlResponse.headers.get("content-disposition") ?? "", /^inline;/);
+  assert.equal(await htmlResponse.text(), htmlBody);
+});
+
+test("宣言MIMEが無いかoctet-streamならUTF-8のテキストをtext/plainにしバイナリはoctet-streamのままにする", async () => {
+  const app = await startApp();
+  const text = fileOf(await uploadFile(app.baseUrl, "memo.md", Buffer.from("# title\n")));
+  assert.equal(text.mime, "text/plain");
+  const textResponse = await fetch(`${app.baseUrl}/files/${text.stored}`);
+  assert.equal(textResponse.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.match(textResponse.headers.get("content-disposition") ?? "", /^inline;/);
+
+  const unknown = fileOf(await uploadFile(app.baseUrl, "memo", Buffer.from("plain"), "application/octet-stream"));
+  assert.equal(unknown.mime, "text/plain");
+
+  const binary = fileOf(await uploadFile(app.baseUrl, "data.bin", Buffer.from([0x00, 0x01, 0x02])));
+  assert.equal(binary.mime, "application/octet-stream");
+  const binaryResponse = await fetch(`${app.baseUrl}/files/${binary.stored}`);
+  assert.equal(binaryResponse.headers.get("content-type"), "application/octet-stream");
+  assert.match(binaryResponse.headers.get("content-disposition") ?? "", /^attachment;/);
+
+  const declared = fileOf(await uploadFile(app.baseUrl, "archive", Buffer.from("text"), "application/zip"));
+  assert.equal(declared.mime, "application/zip");
+  const declaredResponse = await fetch(`${app.baseUrl}/files/${declared.stored}`);
+  assert.match(declaredResponse.headers.get("content-disposition") ?? "", /^attachment;/);
+});
+
+test("UTF-8でないテキストはoctet-streamとして保存しattachmentで返す", async () => {
+  const app = await startApp();
+  const cp932 = Buffer.from([0x83, 0x65, 0x83, 0x58, 0x83, 0x67]);
+  const message = fileOf(await uploadFile(app.baseUrl, "legacy.txt", cp932, "text/plain"));
+  assert.equal(message.mime, "application/octet-stream");
+
+  const response = await fetch(`${app.baseUrl}/files/${message.stored}`);
+  assert.equal(response.headers.get("content-type"), "application/octet-stream");
+  assert.match(response.headers.get("content-disposition") ?? "", /^attachment;/);
 });
 
 test("サイズ上限を超えたアップロードは413で残骸を残さない", async () => {

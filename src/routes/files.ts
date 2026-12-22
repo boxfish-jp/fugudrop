@@ -4,46 +4,31 @@ import type { Config } from "../config.js";
 import type { AppEnv } from "../http/env.js";
 import { parseRange } from "../http/range.js";
 import { sendJson, sendText } from "../http/response.js";
+import { servedContent } from "../mime.js";
 import { InvalidRangeError } from "../object_store.js";
 import type { FileMeta, Message } from "../protocol.js";
 import { ErrorSchema, MessageSchema } from "../schemas.js";
 import { type Storage, UploadTooLargeError } from "../storage.js";
 
-const INLINE_MIMES = new Set([
-  "image/jpeg",
-  "image/png",
-  "image/gif",
-  "image/webp",
-  "image/avif",
-  "video/mp4",
-  "video/webm",
-  "video/ogg",
-  "audio/mpeg",
-  "audio/ogg",
-  "audio/wav",
-  "audio/webm",
-  "audio/mp4",
-  "application/pdf",
-  "text/plain",
-]);
-
 const encodeFilename = (name: string): string =>
   encodeURIComponent(name).replace(/['()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
 
-const contentDisposition = (name: string, mime: string): string => {
-  const kind = INLINE_MIMES.has(mime) ? "inline" : "attachment";
+const contentDisposition = (name: string, disposition: "inline" | "attachment"): string => {
   const fallback = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
-  return `${kind}; filename="${fallback}"; filename*=UTF-8''${encodeFilename(name)}`;
+  return `${disposition}; filename="${fallback}"; filename*=UTF-8''${encodeFilename(name)}`;
 };
 
-const fileHeaders = (file: FileMeta, size: number): Record<string, string> => ({
-  "Content-Type": file.mime === "text/plain" ? "text/plain; charset=utf-8" : file.mime,
-  "Content-Length": String(size),
-  "Accept-Ranges": "bytes",
-  "Content-Disposition": contentDisposition(file.name, file.mime),
-  "Cache-Control": "private, max-age=3600",
-  "X-Content-Type-Options": "nosniff",
-});
+const fileHeaders = (file: FileMeta, size: number): Record<string, string> => {
+  const served = servedContent(file.mime);
+  return {
+    "Content-Type": served.contentType,
+    "Content-Length": String(size),
+    "Accept-Ranges": "bytes",
+    "Content-Disposition": contentDisposition(file.name, served.disposition),
+    "Cache-Control": "private, max-age=3600",
+    "X-Content-Type-Options": "nosniff",
+  };
+};
 
 const invalidRange = (size: number): Response =>
   new Response(null, {
