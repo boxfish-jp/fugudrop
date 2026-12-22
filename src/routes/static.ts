@@ -10,6 +10,7 @@ const PUBLIC_DIR = resolve(import.meta.dirname, "..", "..", "public");
 const CLIENT_JS = resolve(import.meta.dirname, "..", "client.js");
 const LIMITS_JS = resolve(import.meta.dirname, "..", "limits.js");
 const LINKIFY_JS = resolve(import.meta.dirname, "..", "linkify.js");
+const MIME_JS = resolve(import.meta.dirname, "..", "mime.js");
 const PROTOCOL_JS = resolve(import.meta.dirname, "..", "protocol.js");
 const TEXT_TRANSFER_JS = resolve(import.meta.dirname, "..", "text_transfer.js");
 
@@ -51,6 +52,7 @@ export const registerStaticRoutes = (app: Hono<AppEnv>): void => {
   app.get("/client.js", (c) => serveFile(c.req.method, CLIENT_JS, "text/javascript; charset=utf-8"));
   app.get("/limits.js", (c) => serveFile(c.req.method, LIMITS_JS, "text/javascript; charset=utf-8"));
   app.get("/linkify.js", (c) => serveFile(c.req.method, LINKIFY_JS, "text/javascript; charset=utf-8"));
+  app.get("/mime.js", (c) => serveFile(c.req.method, MIME_JS, "text/javascript; charset=utf-8"));
   app.get("/protocol.js", (c) => serveFile(c.req.method, PROTOCOL_JS, "text/javascript; charset=utf-8"));
   app.get("/text_transfer.js", (c) => serveFile(c.req.method, TEXT_TRANSFER_JS, "text/javascript; charset=utf-8"));
 };

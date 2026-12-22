@@ -221,6 +221,25 @@ body {
   text-decoration: underline;
 }
 
+.preview-copy {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.preview-copy:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.preview-copy:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
 .preview-text {
   margin: 0;
   padding: 10px;

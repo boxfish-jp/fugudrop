@@ -1,19 +1,10 @@
 import { MAX_TEXT_CHARS, MAX_TEXT_PREVIEW_BYTES } from "./limits.js";
 import { splitLinks } from "./linkify.js";
+import { isPreviewableText, isSafeImageMime } from "./mime.js";
 import { type FileMeta, type Message, parseMessage, parseMessageJson } from "./protocol.js";
-import {
-  decodeTextPrefix,
-  exceedsTextChars,
-  foldTextLines,
-  isPreviewableText,
-  pastedFileName,
-  readTextPrefix,
-} from "./text_transfer.js";
+import { decodeTextPrefix, exceedsTextChars, foldTextLines, pastedFileName, readTextPrefix } from "./text_transfer.js";
 
 const COLLAPSED_LINES = 30;
-const SAFE_IMAGE = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]);
-const SAFE_VIDEO = new Set(["video/mp4", "video/webm", "video/ogg"]);
-const SAFE_AUDIO = new Set(["audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/mp4"]);
 
 const byId = <T extends HTMLElement>(id: string): T => {
   const element = document.getElementById(id);
@@ -94,7 +85,7 @@ const fileUrl = (file: FileMeta): string => `/files/${encodeURIComponent(file.st
 
 const renderMedia = (file: FileMeta): HTMLElement | null => {
   const url = fileUrl(file);
-  if (SAFE_IMAGE.has(file.mime)) {
+  if (isSafeImageMime(file.mime)) {
     const image = document.createElement("img");
     image.src = url;
     image.alt = file.name;
@@ -102,22 +93,54 @@ const renderMedia = (file: FileMeta): HTMLElement | null => {
     image.decoding = "async";
     return image;
   }
-  if (SAFE_VIDEO.has(file.mime)) {
+  if (file.mime.startsWith("video/")) {
     const video = document.createElement("video");
+    if (video.canPlayType(file.mime) === "") return null;
     video.src = url;
     video.controls = true;
     video.playsInline = true;
     video.preload = "metadata";
     return video;
   }
-  if (SAFE_AUDIO.has(file.mime)) {
+  if (file.mime.startsWith("audio/")) {
     const audio = document.createElement("audio");
+    if (audio.canPlayType(file.mime) === "") return null;
     audio.src = url;
     audio.controls = true;
     audio.preload = "metadata";
     return audio;
   }
   return null;
+};
+
+const copyWithSelection = (text: string): boolean => {
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.readOnly = true;
+  area.style.position = "fixed";
+  area.style.top = "0";
+  area.style.opacity = "0";
+  document.body.append(area);
+  area.focus();
+  area.select();
+  area.setSelectionRange(0, text.length);
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+  }
+};
+
+const copyText = async (text: string): Promise<boolean> => {
+  if (!window.isSecureContext || !navigator.clipboard) return copyWithSelection(text);
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return copyWithSelection(text);
+  }
 };
 
 const renderTextPreview = (file: FileMeta): HTMLElement => {
@@ -146,17 +169,38 @@ const renderTextPreview = (file: FileMeta): HTMLElement => {
   download.download = file.name;
   download.textContent = "ダウンロード";
 
+  const copyButton = document.createElement("button");
+  copyButton.type = "button";
+  copyButton.className = "preview-copy";
+  copyButton.textContent = "コピー";
+  copyButton.disabled = true;
+
   const pre = document.createElement("pre");
   pre.className = "preview-text";
 
-  header.append(name, size, download);
+  let copyTimer: number | null = null;
+  const showCopyResult = (label: string): void => {
+    copyButton.textContent = label;
+    if (copyTimer !== null) window.clearTimeout(copyTimer);
+    copyTimer = window.setTimeout(() => {
+      copyButton.textContent = "コピー";
+      copyTimer = null;
+    }, 1500);
+  };
+  copyButton.addEventListener("click", () => {
+    void copyText(pre.textContent ?? "").then((copied) => {
+      showCopyResult(copied ? "コピーしました" : "コピー失敗");
+    });
+  });
+
+  header.append(name, size, download, copyButton);
   panel.append(header, pre);
   details.append(summary, panel);
 
-  let status: "idle" | "loading" | "done" = "idle";
+  let requested = false;
   details.addEventListener("toggle", () => {
-    if (!details.open || status !== "idle") return;
-    status = "loading";
+    if (!details.open || requested) return;
+    requested = true;
     pre.textContent = "読み込み中…";
     void (async () => {
       try {
@@ -168,11 +212,11 @@ const renderTextPreview = (file: FileMeta): HTMLElement => {
           note.textContent = "先頭 100 KiB を表示。全文はダウンロード";
           panel.append(note);
         }
-        status = "done";
+        copyButton.disabled = false;
       } catch {
         pre.textContent = "プレビューを取得できませんでした";
         details.open = false;
-        status = "idle";
+        requested = false;
       }
     })();
   });
